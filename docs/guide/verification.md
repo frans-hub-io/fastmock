@@ -91,7 +91,7 @@ is the stub doing its job, not a fault.
 |---|---|
 | `kind` | `delay`, `dribble` (body sent in chunks), `error_status` (a chaos rule's status), `connection_reset`, `empty_response`, `malformed_json`, `random_data_then_close`, `malformed_response_chunk` |
 | `origin` | `config` for the stub's `delay`, `fault` or `chunkedDribbleDelay` and the global settings' delays; `chaos` for a [chaos rule](proxy-and-chaos.md#chaos-rules) |
-| `rule` | the chaos rule id, when `origin` is `chaos` |
+| `rule` | the chaos rule id, when `origin` is `chaos`; only for callers that may read chaos rules (`chaos:read` granted globally), since chaos rules are global configuration |
 | `ms` | for `delay` the time the response was held back (capped by `FASTMOCK_MAX_DELAY`); for `dribble` the total duration; for a fault that came after a delay, that delay |
 | `status` | the status of an `error_status` |
 | `chunks` | the number of chunks of a `dribble` |

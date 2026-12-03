@@ -2880,7 +2880,10 @@ export interface components {
         InjectedFault: {
             kind: components["schemas"]["InjectedFaultKind"];
             origin: components["schemas"]["FaultOrigin"];
-            /** @description Chaos rule id when `origin` is `chaos`. */
+            /**
+             * @description Chaos rule id when `origin` is `chaos`; left out for callers without `chaos:read` granted
+             *     globally.
+             */
             rule?: string | null;
             /**
              * Format: int64

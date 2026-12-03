@@ -1173,7 +1173,8 @@ pub enum FaultOrigin {
 pub struct InjectedFault {
     pub kind: InjectedFaultKind,
     pub origin: FaultOrigin,
-    /// Chaos rule id when `origin` is `chaos`.
+    /// Chaos rule id when `origin` is `chaos`; left out for callers without `chaos:read` granted
+    /// globally.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub rule: Option<String>,
     /// Milliseconds the response was delayed (also set for a fault that came after a delay), or the

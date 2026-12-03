@@ -14203,7 +14203,7 @@
               "string",
               "null"
             ],
-            "description": "Chaos rule id when `origin` is `chaos`."
+            "description": "Chaos rule id when `origin` is `chaos`; left out for callers without `chaos:read` granted\nglobally."
           },
           "ms": {
             "type": [

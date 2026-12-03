@@ -224,16 +224,22 @@ impl JournalStore for MemoryJournal {
         let mut ring = self.ring.lock().await;
         let before = ring.entries.len();
         ring.entries.retain(|e| !spaces.matches(e.space.as_deref()));
-        ring.reindex();
-        Ok((before - ring.entries.len()) as u64)
+        let removed = (before - ring.entries.len()) as u64;
+        if removed > 0 {
+            ring.reindex();
+        }
+        Ok(removed)
     }
 
     async fn purge_older_than(&self, at: DateTime<Utc>) -> StoreResult<u64> {
         let mut ring = self.ring.lock().await;
         let before = ring.entries.len();
         ring.entries.retain(|e| e.at >= at);
-        ring.reindex();
-        Ok((before - ring.entries.len()) as u64)
+        let removed = (before - ring.entries.len()) as u64;
+        if removed > 0 {
+            ring.reindex();
+        }
+        Ok(removed)
     }
 
     async fn get(&self, id: i64) -> StoreResult<Option<JournalEntry>> {
@@ -260,8 +266,11 @@ impl JournalStore for MemoryJournal {
         let mut ring = self.ring.lock().await;
         let before = ring.entries.len();
         ring.entries.retain(|e| !set.contains(&e.id));
-        ring.reindex();
-        Ok((before - ring.entries.len()) as u64)
+        let removed = (before - ring.entries.len()) as u64;
+        if removed > 0 {
+            ring.reindex();
+        }
+        Ok(removed)
     }
 
     async fn stub_hits(&self, since: Option<DateTime<Utc>>) -> StoreResult<Vec<Uuid>> {

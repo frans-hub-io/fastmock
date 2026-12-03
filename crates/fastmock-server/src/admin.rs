@@ -1285,8 +1285,20 @@ pub struct RequestList {
     pub limit: i64,
 }
 
+/// Chaos rules are global configuration (`chaos:read`, never granted inside a space): a caller who
+/// may not read them sees that a chaos rule injected a fault, but not which one.
+pub fn hide_chaos_rules(p: &Principal, entries: &mut [fastmock_core::JournalEntry]) {
+    if p.permissions.global_has(Permission::ChaosRead) {
+        return;
+    }
+    for f in entries.iter_mut().filter_map(|e| e.fault.as_mut()) {
+        f.rule = None;
+    }
+}
+
 pub async fn journal_page(
     app: &AppState,
+    p: &Principal,
     mut f: JournalFilter,
     offset: Option<i64>,
 ) -> ApiResult<Json<RequestList>> {
@@ -1296,7 +1308,8 @@ pub async fn journal_page(
     }
     let limit = f.limit.unwrap_or(100).clamp(1, 10_000);
     f.limit = Some(limit);
-    let requests = app.stores.journal.query_page(&f, offset).await?;
+    let mut requests = app.stores.journal.query_page(&f, offset).await?;
+    hide_chaos_rules(p, &mut requests);
     let total = app.stores.journal.count(&f).await?;
     Ok(Json(RequestList {
         requests,
@@ -1328,7 +1341,7 @@ pub async fn list_requests(
     let mut f: JournalFilter = q.into();
     f.normalize().map_err(bad)?;
     f.spaces = sel;
-    journal_page(&app, f, offset).await
+    journal_page(&app, &p, f, offset).await
 }
 
 #[derive(Serialize, utoipa::ToSchema)]

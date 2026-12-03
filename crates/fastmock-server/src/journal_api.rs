@@ -15,7 +15,8 @@ use std::time::Duration;
 
 use crate::access::Permission;
 use crate::admin::{
-    ApiError, ApiResult, ErrorBody, RequestList, audit_event_in, bad, journal_page, not_found,
+    ApiError, ApiResult, ErrorBody, RequestList, audit_event_in, bad, hide_chaos_rules,
+    journal_page, not_found,
 };
 use crate::auth::Principal;
 use crate::spaces;
@@ -302,7 +303,7 @@ pub async fn get_request(
     let id: i64 = id
         .parse()
         .map_err(|_| bad("request id must be an integer"))?;
-    let e = app
+    let mut e = app
         .stores
         .journal
         .get(id)
@@ -315,6 +316,7 @@ pub async fn get_request(
         e.space.as_deref(),
         "request",
     )?;
+    hide_chaos_rules(&p, std::slice::from_mut(&mut e));
     Ok(Json(e))
 }
 
@@ -343,6 +345,7 @@ pub struct UnmatchedQuery {
 )]
 pub async fn unmatched(
     State(app): State<AppState>,
+    Extension(p): Extension<Principal>,
     Query(q): Query<UnmatchedQuery>,
 ) -> ApiResult<Json<RequestList>> {
     let f = JournalFilter {
@@ -352,7 +355,7 @@ pub async fn unmatched(
         limit: q.limit,
         ..Default::default()
     };
-    journal_page(&app, f, q.offset).await
+    journal_page(&app, &p, f, q.offset).await
 }
 
 #[derive(Serialize, utoipa::ToSchema)]
@@ -391,10 +394,9 @@ pub async fn find(
     let (hit, _) = find_matching(&app, "find", &pattern, &scope).await?;
     let total = hit.len();
     let limit = q.limit.unwrap_or(100).clamp(1, SCAN_WINDOW) as usize;
-    Ok(Json(FoundRequests {
-        requests: hit.into_iter().take(limit).collect(),
-        total,
-    }))
+    let mut requests: Vec<JournalEntry> = hit.into_iter().take(limit).collect();
+    hide_chaos_rules(&p, &mut requests);
+    Ok(Json(FoundRequests { requests, total }))
 }
 
 #[derive(Serialize, utoipa::ToSchema)]

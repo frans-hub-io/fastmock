@@ -61,9 +61,21 @@ struct H {
 
 impl H {
     async fn start(storage: StorageKind) -> H {
-        let tokens = vec![format!("ci:editor:{}", hash_token(EDITOR))];
+        H::start_with(storage, vec![], None).await
+    }
+
+    async fn start_with(storage: StorageKind, extra: Vec<String>, access: Option<&str>) -> H {
+        let mut tokens = vec![format!("ci:editor:{}", hash_token(EDITOR))];
+        tokens.extend(extra);
         let mut cfg = Config::for_tests(storage, tokens);
         cfg.plugins = Some(vec![]);
+        if let Some(doc) = access {
+            let dir = std::env::temp_dir().join(format!("fm-jtf-{}", uuid::Uuid::new_v4()));
+            std::fs::create_dir_all(&dir).unwrap();
+            let f = dir.join("access.yaml");
+            std::fs::write(&f, doc).unwrap();
+            cfg.access_file = Some(f);
+        }
         let (app, data, admin, _policy) = fastmock_server::build(cfg, prom()).await.unwrap();
         let (tx, rx) = watch::channel(false);
         let dl = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -94,10 +106,20 @@ impl H {
         path: &str,
         body: Option<Value>,
     ) -> (u16, Value) {
+        self.admin_as(EDITOR, method, path, body).await
+    }
+
+    async fn admin_as(
+        &self,
+        token: &str,
+        method: reqwest::Method,
+        path: &str,
+        body: Option<Value>,
+    ) -> (u16, Value) {
         let mut rb = self
             .http
             .request(method, format!("{}/__admin{path}", self.admin))
-            .bearer_auth(EDITOR);
+            .bearer_auth(token);
         if let Some(b) = body {
             rb = rb.json(&b);
         }
@@ -490,5 +512,131 @@ async fn mcp_find_requests_filters_by_trace_id_and_shows_the_fault() {
             r["isError"], true,
             "{label}: the pattern search takes no traceId"
         );
+    }
+}
+
+const PAY_VIEWER: &str = "fm_journal_fault_pay_viewer_token_0123456";
+const SPACES: &str = r#"
+spaces:
+  - name: pay
+    pathPrefixes: [/pay/]
+bindings:
+  - subject: token:payv
+    role: viewer
+    spaces: [pay]
+"#;
+
+/// A viewer bound to a space finds only its space's entries by trace id (REST, count and MCP), and
+/// does not see the ids of the global chaos rules it may not read.
+#[tokio::test]
+async fn trace_queries_stay_in_the_space_and_hide_chaos_rule_ids() {
+    for (label, storage) in storages().await {
+        let h = H::start_with(
+            storage,
+            vec![format!("payv::{}", hash_token(PAY_VIEWER))],
+            Some(SPACES),
+        )
+        .await;
+        let (st, v) = h
+            .admin(
+                reqwest::Method::POST,
+                "/stubs",
+                Some(json!({"request": {"urlPath": "/pay/x"}, "response": {"status": 200}, "space": "pay"})),
+            )
+            .await;
+        assert_eq!(st, 201, "{label}: {v}");
+        h.stub("/open", json!({"status": 200})).await;
+        let (st, v) = h
+            .admin(
+                reqwest::Method::PUT,
+                "/chaos",
+                Some(json!({"rules": [{"id": "secret-drill", "probability": 1.0, "delay": {"fixedMs": 5}}]})),
+            )
+            .await;
+        assert_eq!(st, 200, "{label}: {v}");
+        let (mine, other) = (tid(70), tid(71));
+        assert_eq!(h.call("/pay/x", &mine).await.unwrap(), 200);
+        assert_eq!(h.call("/open", &other).await.unwrap(), 200);
+        h.entries("limit=100", 2).await;
+
+        let global = h.fault_of(&mine).await;
+        assert_eq!(global["rule"], "secret-drill", "{label}: {global}");
+
+        let hr = &h;
+        let get = |path: String| async move {
+            hr.admin_as(PAY_VIEWER, reqwest::Method::GET, &path, None)
+                .await
+        };
+        let (st, v) = get(format!("/requests?traceId={mine}")).await;
+        assert_eq!(st, 200, "{label}: {v}");
+        let list = v["requests"].as_array().unwrap();
+        assert_eq!(list.len(), 1, "{label}: {v}");
+        assert_eq!(list[0]["fault"]["kind"], "delay", "{label}: {v}");
+        assert!(list[0]["fault"].get("rule").is_none(), "{label}: {v}");
+        let id = list[0]["id"].as_i64().unwrap();
+        let (st, v) = get(format!("/requests/{id}")).await;
+        assert_eq!(st, 200, "{label}: {v}");
+        assert!(v["fault"].get("rule").is_none(), "{label}: {v}");
+        let (st, v) = h
+            .admin_as(
+                PAY_VIEWER,
+                reqwest::Method::POST,
+                "/requests/find",
+                Some(json!({"urlPath": "/pay/x"})),
+            )
+            .await;
+        assert_eq!(st, 200, "{label}: {v}");
+        assert_eq!(v["requests"][0]["fault"]["kind"], "delay", "{label}: {v}");
+        assert!(
+            v["requests"][0]["fault"].get("rule").is_none(),
+            "{label}: {v}"
+        );
+
+        let (st, v) = get(format!("/requests?traceId={other}")).await;
+        assert_eq!(st, 200, "{label}: {v}");
+        assert_eq!(v["requests"], json!([]), "{label}: another space's trace");
+        assert_eq!(v["total"], 0, "{label}");
+        let (st, v) = get(format!("/requests/count?traceId={other}")).await;
+        assert_eq!((st, v["count"].clone()), (200, json!(0)), "{label}");
+        let (st, v) = h
+            .admin_as(
+                PAY_VIEWER,
+                reqwest::Method::POST,
+                "/requests/count",
+                Some(json!({"traceId": other})),
+            )
+            .await;
+        assert_eq!((st, v["count"].clone()), (200, json!(0)), "{label}");
+
+        let mcp = |args: Value| {
+            h.http
+                .post(format!("{}/mcp", h.admin))
+                .bearer_auth(PAY_VIEWER)
+                .header("accept", "application/json, text/event-stream")
+                .header("mcp-protocol-version", "2025-06-18")
+                .json(&json!({"jsonrpc": "2.0", "id": 1, "method": "tools/call",
+                    "params": {"name": "find_requests", "arguments": args}}))
+                .send()
+        };
+        for (trace, want) in [(&mine, 1), (&other, 0)] {
+            let text = mcp(json!({"traceId": trace}))
+                .await
+                .unwrap()
+                .text()
+                .await
+                .unwrap();
+            let data = text
+                .lines()
+                .find_map(|l| l.strip_prefix("data:"))
+                .map(|d| d.trim().to_string())
+                .unwrap_or(text);
+            let r = serde_json::from_str::<Value>(&data).unwrap()["result"].clone();
+            assert_ne!(r["isError"], true, "{label}: {r}");
+            let list = r["structuredContent"]["requests"].as_array().unwrap();
+            assert_eq!(list.len(), want, "{label}: {r}");
+            if want == 1 {
+                assert!(list[0]["fault"].get("rule").is_none(), "{label}: {r}");
+            }
+        }
     }
 }

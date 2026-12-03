@@ -251,6 +251,59 @@ async fn applied_versions(conn: &mut sqlx::PgConnection) -> anyhow::Result<Vec<i
     )
 }
 
+/// Names of the indexes a migration builds with `create [unique] index concurrently if not exists`.
+fn concurrent_index_names(sql: &str) -> Vec<String> {
+    let lower = sql.to_ascii_lowercase();
+    let words: Vec<&str> = lower.split_whitespace().collect();
+    words
+        .windows(6)
+        .filter(|w| w[0] == "index" && w[1] == "concurrently" && w[2..5] == ["if", "not", "exists"])
+        .map(|w| {
+            w[5].chars()
+                .take_while(|c| c.is_ascii_alphanumeric() || *c == '_')
+                .collect::<String>()
+        })
+        .filter(|n| !n.is_empty())
+        .collect()
+}
+
+/// A `create index concurrently` that failed half-way (the replica was killed, the statement was
+/// cancelled) leaves an invalid index behind; the retried migration's `if not exists` would keep it
+/// for good, recorded as applied, and PostgreSQL never uses an invalid index. Leftovers of the
+/// pending migrations' own indexes are dropped before they run, so they are built again. Runs under
+/// the migration lock, so no other replica is building them at the same time.
+async fn drop_invalid_pending_indexes(
+    conn: &mut sqlx::PgConnection,
+    applied: &[i64],
+) -> anyhow::Result<()> {
+    for m in MIGRATOR
+        .iter()
+        .filter(|m| m.no_tx && !m.migration_type.is_down_migration())
+        .filter(|m| !applied.contains(&m.version))
+    {
+        for name in concurrent_index_names(&m.sql) {
+            let invalid: bool = sqlx::query_scalar(
+                "select exists (select 1 from pg_index i join pg_class c on c.oid = i.indexrelid \
+                 where c.relname = $1 and c.relnamespace = current_schema()::regnamespace and not i.indisvalid)",
+            )
+            .bind(&name)
+            .fetch_one(&mut *conn)
+            .await?;
+            if invalid {
+                tracing::warn!(
+                    index = %name,
+                    version = m.version,
+                    "dropping an invalid index left by an interrupted migration; it is built again"
+                );
+                sqlx::query(&format!("drop index concurrently if exists \"{name}\""))
+                    .execute(&mut *conn)
+                    .await?;
+            }
+        }
+    }
+    Ok(())
+}
+
 #[derive(Clone)]
 pub struct PgStore {
     pool: PgPool,
@@ -301,6 +354,7 @@ impl PgStore {
         }
         let result = async {
             let before = applied_versions(&mut conn).await?;
+            drop_invalid_pending_indexes(&mut conn, &before).await?;
             MIGRATOR.run_direct(&mut *conn).await?;
             let rows: Vec<(i64, String, i64)> = sqlx::query_as(
                 "select version, description, execution_time from _sqlx_migrations where success order by version",
@@ -1281,5 +1335,17 @@ mod tests {
     fn migration_lock_matches_sqlx() {
         assert_eq!(super::migration_lock_id("postgres"), 368907709894077238);
         assert_eq!(super::migration_lock_id("fastmock"), 3340988666452667578);
+    }
+
+    #[test]
+    fn concurrent_index_names_are_read_from_the_migration() {
+        assert_eq!(
+            super::concurrent_index_names(
+                "-- no-transaction\nCREATE INDEX CONCURRENTLY IF NOT EXISTS fm_journal_trace_id on fm_journal (trace_id);\n\
+                 create unique index concurrently if not exists\n  fm_x(a)"
+            ),
+            ["fm_journal_trace_id", "fm_x"]
+        );
+        assert!(super::concurrent_index_names("create index fm_y on t (a)").is_empty());
     }
 }
