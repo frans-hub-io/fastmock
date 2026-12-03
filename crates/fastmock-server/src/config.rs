@@ -366,13 +366,46 @@ pub struct ContractSecret {
     pub hosts: Vec<String>,
 }
 
-fn secret_name_ok(name: &str) -> bool {
+pub(crate) fn secret_name_ok(name: &str) -> bool {
     !name.is_empty()
         && name.len() <= 128
         && !name.starts_with('.')
         && name
             .chars()
             .all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.'))
+}
+
+/// Splits a target a contract secret is bound to into scheme, host and port: `host`, `*.domain`,
+/// `host:port`, `[v6]:port` or `http(s)://host[:port]` (a scheme without a port means its default
+/// port). `None` for an unknown scheme or an invalid port.
+pub fn split_secret_target(t: &str) -> Option<(Option<&str>, &str, Option<u16>)> {
+    let (scheme, rest) = match t.split_once("://") {
+        Some((s, r)) if matches!(s, "http" | "https") => (Some(s), r),
+        Some(_) => return None,
+        None => (None, t),
+    };
+    let port = |p: &str| p.parse::<u16>().ok().filter(|p| *p != 0);
+    let (host, port) = if let Some(inner) = rest.strip_prefix('[') {
+        let (h, after) = inner.split_once(']')?;
+        let h = &rest[..h.len() + 2];
+        match after {
+            "" => (h, None),
+            a => (h, Some(port(a.strip_prefix(':')?)?)),
+        }
+    } else if rest.parse::<std::net::IpAddr>().is_ok() {
+        (rest, None)
+    } else {
+        match rest.rsplit_once(':') {
+            Some((h, p)) => (h, Some(port(p)?)),
+            None => (rest, None),
+        }
+    };
+    let port = port.or(match scheme {
+        Some("http") => Some(80),
+        Some("https") => Some(443),
+        _ => None,
+    });
+    Some((scheme, host, port))
 }
 
 pub fn parse_contract_secrets(
@@ -401,13 +434,18 @@ pub fn parse_contract_secrets(
             .map(|h| h.trim().trim_end_matches('.').to_ascii_lowercase())
             .collect();
         for h in &hosts {
-            let bare = h.strip_prefix("*.").unwrap_or(h);
-            if bare.is_empty()
-                || bare.contains('*')
-                || h.chars()
-                    .any(|c| c.is_whitespace() || matches!(c, '/' | '@' | '?' | '#'))
-            {
-                bail!("FASTMOCK_CONTRACT_SECRETS: invalid host `{h}` for secret `{name}`");
+            let valid = split_secret_target(h).is_some_and(|(_, host, _)| {
+                let bare = host.strip_prefix("*.").unwrap_or(host);
+                !bare.is_empty()
+                    && !bare.contains('*')
+                    && !host
+                        .chars()
+                        .any(|c| c.is_whitespace() || matches!(c, '/' | '@' | '?' | '#'))
+            });
+            if !valid {
+                bail!(
+                    "FASTMOCK_CONTRACT_SECRETS: invalid target `{h}` for secret `{name}`: use host, *.domain, host:port or http(s)://host[:port]"
+                );
             }
         }
         out.push(ContractSecret {
@@ -1122,6 +1160,16 @@ mod tests {
         assert!(parse_contract_secrets("x=a.example.com|", &[]).is_err());
         assert!(parse_contract_secrets("x=*", &[]).is_err());
         assert!(parse_contract_secrets("x=https://a.example.com/", &[]).is_err());
+        assert!(parse_contract_secrets("x=ftp://a.example.com", &[]).is_err());
+        assert!(parse_contract_secrets("x=a.example.com:0", &[]).is_err());
+        assert!(parse_contract_secrets("x=a.example.com:http", &[]).is_err());
+        assert!(
+            parse_contract_secrets(
+                "x=https://a.example.com|a.example.com:8443|https://[::1]:9443|::1",
+                &[]
+            )
+            .is_ok()
+        );
         assert!(parse_contract_secrets("../x=a.example.com", &[]).is_err());
         assert!(parse_contract_secrets("x=a.example.com,x=b.example.com", &[]).is_err());
         assert!(parse_contract_secrets("", &[]).unwrap().is_empty());

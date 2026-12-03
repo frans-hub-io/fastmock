@@ -197,6 +197,46 @@
                     "$ref": "#/definitions/captureAllowList"
                   }
                 }
+              },
+              "egress": {
+                "type": "object",
+                "additionalProperties": false,
+                "properties": {
+                  "hosts": {
+                    "type": "array",
+                    "maxItems": 100,
+                    "items": {
+                      "type": "string",
+                      "maxLength": 253,
+                      "pattern": "^(\\*\\.)?[A-Za-z0-9.:\\[\\]-]+$"
+                    }
+                  },
+                  "cidrs": {
+                    "type": "array",
+                    "maxItems": 100,
+                    "items": {
+                      "type": "string",
+                      "pattern": "^[0-9A-Fa-f.:]+(/[0-9]{1,3})?$"
+                    }
+                  },
+                  "ports": {
+                    "type": "array",
+                    "maxItems": 100,
+                    "items": {
+                      "type": "integer",
+                      "minimum": 1,
+                      "maximum": 65535
+                    }
+                  }
+                }
+              },
+              "stubSecrets": {
+                "type": "array",
+                "maxItems": 100,
+                "items": {
+                  "type": "string",
+                  "pattern": "^[A-Za-z0-9_-][A-Za-z0-9._-]{0,127}$"
+                }
               }
             }
           }

@@ -146,16 +146,28 @@ pub async fn build(
     let secrets: Arc<dyn fastmock_core::SecretProvider> =
         Arc::new(Secrets::new(cfg.secrets_dir.clone()));
     let templates = Arc::new(Templates::new());
-    let stub_secrets: Arc<dyn fastmock_core::SecretProvider> = Arc::new(state::StubSecrets {
-        inner: secrets.clone(),
-        allowed: cfg.stub_secrets.clone(),
-    });
-    let engine = Arc::new(Engine::new(stores.clone(), templates.clone(), stub_secrets));
-    engine.reload().await?;
     let access = match &cfg.access_file {
         Some(path) => access::AccessConfig::load(path)?,
         None => access::AccessConfig::default(),
     };
+    for s in access.spaces() {
+        for name in s.stub_secrets.iter().flatten() {
+            if !cfg.stub_secrets.contains(name) {
+                tracing::warn!(space = %s.name, secret = %name, "stubSecrets of the space lists a secret that FASTMOCK_STUB_SECRETS does not; stubs cannot use it");
+            }
+        }
+    }
+    let stub_secrets = Arc::new(state::StubSecrets::new(
+        secrets.clone(),
+        cfg.stub_secrets.clone(),
+        &access,
+    ));
+    let engine = Arc::new(Engine::new(
+        stores.clone(),
+        templates.clone(),
+        stub_secrets.clone(),
+    ));
+    engine.reload().await?;
     engine.set_ownership(access.ownership());
     let mail = mail_setup::build(&cfg, &access, pg.as_ref()).await?;
     let capture = capture::build(&cfg, &access, pg.as_ref())?;
@@ -189,12 +201,22 @@ pub async fn build(
         &cfg.redact_headers,
         &cfg.redact_json_keys,
     ));
-    let policy = Arc::new(outbox::EgressPolicy {
-        allowed_hosts: cfg.callback_allowed_hosts.clone(),
-        denied: cfg.callback_denied_cidrs.clone(),
-    });
+    let policy = Arc::new(outbox::EgressPolicy::new(
+        cfg.callback_allowed_hosts.clone(),
+        cfg.callback_denied_cidrs.clone(),
+    ));
     let outbound_roots = outbox::load_outbound_ca(cfg.outbound_ca_file.as_deref())?;
     let http = outbox::http_client(policy.clone(), cfg.callback_timeout, &outbound_roots)?;
+    let egress = Arc::new(outbox::Egress::new(
+        policy.clone(),
+        http.clone(),
+        auth.access()
+            .spaces()
+            .filter_map(|s| Some((s.name.clone(), Arc::new(s.egress.as_ref()?.rules()))))
+            .collect(),
+        cfg.callback_timeout,
+        outbound_roots.clone(),
+    ));
 
     let mut infos = Vec::new();
     let mut data_routes = Vec::new();
@@ -254,6 +276,8 @@ pub async fn build(
         ready: Arc::new(AtomicBool::new(false)),
         http,
         policy: policy.clone(),
+        egress,
+        stub_secrets,
         chaos: Arc::new(extras::ChaosCache::default()),
         kafka: kafka.clone(),
         brokers: Arc::new(brokers::Brokers::new(&cfg, kafka)),

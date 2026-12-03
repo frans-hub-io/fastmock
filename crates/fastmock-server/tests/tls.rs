@@ -245,10 +245,7 @@ async fn outbound_client_trusts_extra_ca_file() {
         .await
         .unwrap();
     assert_eq!(r.status(), 201);
-    let policy = std::sync::Arc::new(fastmock_server::outbox::EgressPolicy {
-        allowed_hosts: vec![],
-        denied: vec![],
-    });
+    let policy = std::sync::Arc::new(fastmock_server::outbox::EgressPolicy::new(vec![], vec![]));
     let url = format!("https://localhost:{dport}/ca");
     let timeout = std::time::Duration::from_secs(5);
     let default_client =

@@ -101,7 +101,8 @@ A request that cannot be sent (refused connection, timeout, DNS error, a target 
 verdict `error`; a response that violates the contract gets `failed`; otherwise `passed`.
 
 Requests are sent with the same HTTP client as callbacks and proxying: the **egress policy**
-(`FASTMOCK_CALLBACK_ALLOWED_HOSTS`, `FASTMOCK_CALLBACK_DENIED_CIDRS`) applies to `targetUrl` and to every address its
+(`FASTMOCK_CALLBACK_ALLOWED_HOSTS`, `FASTMOCK_CALLBACK_DENIED_CIDRS`, and the
+[egress list](../operations/access-control.md#egress-lists) of the run's space) applies to `targetUrl` and to every address its
 host resolves to, redirects are not followed, and no proxy from the environment is used. Up to 4 requests of a run are
 in flight at a time.
 
@@ -252,10 +253,14 @@ FASTMOCK_CONTRACT_SECRETS='petstore-token=petstore.example.com|*.petstore.exampl
 
 Rules:
 
-- `FASTMOCK_CONTRACT_SECRETS` is a comma-separated list of `name=host1|host2` bindings. A host is an exact name or
-  IP address (`198.51.100.7`, `[2001:db8::7]`), or `*.example.com` for any subdomain (not `example.com` itself).
-  Only these names can be used in `secretHeaders`, and only when the host of `targetUrl` matches one of the hosts
-  bound to the name. Unknown names and names without a value answer `400` with the same message; a host that is not
+- `FASTMOCK_CONTRACT_SECRETS` is a comma-separated list of `name=target1|target2` bindings. A target is a host,
+  optionally with a port and a scheme: `petstore.example.com`, `petstore.example.com:8443`,
+  `https://petstore.example.com` (scheme `https`, port 443) or `https://petstore.example.com:8443`. A host is an
+  exact name or IP address (`198.51.100.7`, `[2001:db8::7]`), or `*.example.com` for any subdomain (not
+  `example.com` itself). A target without a scheme matches any scheme, one without a port any port; bind secrets
+  with the scheme (`https://...`) so they are never sent in clear text or to another port of the same host.
+  Only these names can be used in `secretHeaders`, and only when `targetUrl` matches one of the targets bound to
+  the name. Unknown names and names without a value answer `400` with the same message; a host that is not
   bound answers `400`.
 - Contract secrets are separate from stub secrets. A name in `FASTMOCK_STUB_SECRETS` (the HMAC keys of callbacks)
   can never be used in a contract test, and FastMock refuses to start when a name appears in both lists.

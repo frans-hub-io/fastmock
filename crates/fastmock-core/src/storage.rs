@@ -277,6 +277,13 @@ pub struct Stores {
 
 pub trait SecretProvider: Send + Sync {
     fn get(&self, name: &str) -> Option<String>;
+
+    /// A secret for a stub of `space` (`None`: the global area); providers that bind secrets to spaces
+    /// return `None` for secrets the space may not use.
+    fn get_in(&self, space: Option<&str>, name: &str) -> Option<String> {
+        let _ = space;
+        self.get(name)
+    }
 }
 
 #[derive(Default)]

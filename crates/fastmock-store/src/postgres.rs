@@ -690,7 +690,7 @@ fn journal_where<'a>(qb: &mut QueryBuilder<'a, Postgres>, f: &'a JournalFilter) 
 const JOURNAL_COLUMNS: &str = "id, at, source, method, path, query, headers, body, status, response_body, stub_id, correlation, matched, duration_ms, trace_id, space, grpc, fault";
 
 /// Columns read back for callback jobs; see [`JOURNAL_COLUMNS`].
-const OUTBOX_COLUMNS: &str = "id, source, correlation, url, method, headers, body, due_at, attempts, max_attempts, status, last_error, last_status, created_at, sent_at, traceparent, space";
+const OUTBOX_COLUMNS: &str = "id, source, correlation, url, method, headers, body, due_at, attempts, max_attempts, status, last_error, last_status, created_at, sent_at, traceparent, space, templated_host, hops";
 
 fn row_to_entry(r: &PgRow) -> StoreResult<JournalEntry> {
     let headers: Value = r.try_get("headers")?;
@@ -879,6 +879,8 @@ fn row_to_job(r: &PgRow) -> StoreResult<CallbackJob> {
         sent_at: r.try_get("sent_at")?,
         traceparent: r.try_get("traceparent")?,
         space: r.try_get("space")?,
+        templated_host: r.try_get("templated_host")?,
+        hops: r.try_get::<i32, _>("hops")?.max(0) as u32,
     })
 }
 
@@ -886,8 +888,8 @@ fn row_to_job(r: &PgRow) -> StoreResult<CallbackJob> {
 impl OutboxStore for PgStore {
     async fn enqueue(&self, j: &CallbackJob) -> StoreResult<()> {
         sqlx::query(
-            "insert into fm_outbox (id, source, correlation, url, method, headers, body, due_at, attempts, max_attempts, status, last_error, last_status, created_at, sent_at, traceparent, space)
-             values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17)",
+            "insert into fm_outbox (id, source, correlation, url, method, headers, body, due_at, attempts, max_attempts, status, last_error, last_status, created_at, sent_at, traceparent, space, templated_host, hops)
+             values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19)",
         )
         .bind(j.id)
         .bind(&j.source)
@@ -906,6 +908,8 @@ impl OutboxStore for PgStore {
         .bind(j.sent_at)
         .bind(&j.traceparent)
         .bind(&j.space)
+        .bind(j.templated_host)
+        .bind(i32::try_from(j.hops).unwrap_or(i32::MAX))
         .execute(&self.pool)
         .await?;
         Ok(())

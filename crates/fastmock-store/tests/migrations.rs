@@ -165,7 +165,7 @@ async fn journal_fault_and_trace_index_migrate_an_existing_database() {
     let applied = pg.migrate().await.unwrap();
     assert_eq!(
         applied.iter().map(|m| m.version).collect::<Vec<_>>(),
-        vec![19, 20],
+        vec![19, 20, 21],
         "{applied:?}"
     );
     let valid: bool = sqlx::query_scalar(

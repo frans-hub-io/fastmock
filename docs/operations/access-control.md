@@ -115,6 +115,10 @@ spaces:
     description: Payment provider mocks
     pathPrefixes: [/payments/, /psp/]
     hosts: [psp.example.com]
+    egress:
+      hosts: [api.psp.example.com, "*.payments.svc.cluster.local"]
+      ports: [443]
+    stubSecrets: [psp-webhook-key]
   - name: billing
     mailDomains: [billing.example.test]
 bindings:
@@ -622,6 +626,41 @@ A space is a named partition, named like a Kubernetes namespace (`[a-z0-9]([a-z0
 | `hosts` | Optional `Host` values the space's stubs must match. |
 | `mailDomains` | Optional mail domains whose captured messages go to the space (lowercase; `*.example.com` covers the subdomains of `example.com`, not `example.com` itself). A domain belongs to one space: overlaps between spaces stop the start, like overlapping path prefixes. The IMAP and POP3 mailboxes of these domains live in the space. See [Mail: spaces](../guide/mail.md#spaces). |
 | `capture` | Optional allow-lists of [message capture](../guide/message-capture.md#allow-lists-per-space) for the space: `kafkaTopics`, `mqttTopics` and `amqpExchanges`, each a list of names, `prefix*` or `*` (at most 100 entries). Each list narrows the server-wide list of its protocol: a capture source of the space may read a destination only when both lists allow it. |
+| `egress` | Optional [egress list](#egress-lists): the hosts, address ranges and ports that outbound calls made for the space's stubs may reach. |
+| `stubSecrets` | Optional list of names from `FASTMOCK_STUB_SECRETS` that the space's stubs may use for [HMAC signatures](../guide/callbacks.md#hmac-signatures) (at most 100). A secret listed by any space is reserved: only the spaces that list it, and global stubs, can use it. A space without the list can use the secrets that no space reserves; an empty list allows none. A stub that references a secret it cannot use is refused with `400` when it is saved. |
+
+### Egress lists
+
+`egress` narrows where FastMock sends requests on behalf of the space: [proxy stubs](../guide/proxy-and-chaos.md)
+(HTTP and gRPC), [callbacks](../guide/callbacks.md), [contract tests](../guide/contract-testing.md) started in the
+space, and [mail provider webhooks](../guide/mail.md) of the space. A call must match both the server-wide
+[egress policy](security.md#egress-policy) and the space's list.
+
+```yaml
+spaces:
+  - name: payments
+    pathPrefixes: [/payments/]
+    egress:
+      hosts: [api.psp.example.com, "*.payments.svc.cluster.local"]
+      cidrs: [198.51.100.0/24]
+      ports: [443, 8443]
+```
+
+| Field | Meaning |
+|---|---|
+| `hosts` | Host names, or `*.example.com` for subdomains: the syntax of `FASTMOCK_CALLBACK_ALLOWED_HOSTS`. No ports here; use `ports`. |
+| `cidrs` | Address ranges (`10.20.0.0/16`, `fd00:1::/64`) or single addresses: the syntax of `FASTMOCK_CALLBACK_DENIED_CIDRS`. FastMock connects only to the addresses inside a listed range; the check runs on the resolved addresses at connection time. |
+| `ports` | Destination ports (the default port of the scheme when the URL names none). |
+
+With `hosts` or `cidrs` (or both) a destination must match one of them: a listed host name, or addresses inside a
+listed range. Without either, any destination the server-wide policy allows is fine. Without `ports`, any port is
+fine. An empty list allows nothing. Each list holds at most 100 entries; invalid entries stop the start with a
+message that names the space.
+
+Static proxy and callback URLs are checked when a stub is saved (`400` with
+`blocked by egress policy: ... is not in the egress list of space <name>`); URLs built by templates and resolved
+addresses are checked when the request is sent. Spaces without `egress`, and the global area, keep the server-wide
+policy alone. Recordings are global and use the server-wide policy.
 
 What belongs to a space:
 

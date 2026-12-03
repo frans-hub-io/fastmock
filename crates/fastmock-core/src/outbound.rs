@@ -18,6 +18,7 @@ const BLOCKED: &[&str] = &[
     "x-http-host-override",
     "x-fastmock-body-base64",
     "x-fastmock-sealed-authorization",
+    HOPS_HEADER,
 ];
 
 const BLOCKED_PREFIXES: &[&str] = &["proxy-", "x-forwarded-", "x-envoy-", ":"];
@@ -34,6 +35,35 @@ pub fn blocked_reason(name: &str) -> String {
     format!(
         "header {name} cannot be set on outbound requests: it selects the target host or changes message framing"
     )
+}
+
+/// The hop counter FastMock sets on the requests it sends on behalf of stubs (proxied requests and
+/// callbacks): the number of FastMock hops the request went through.
+pub const HOPS_HEADER: &str = "x-fastmock-proxy-hops";
+
+/// Hops a request may already have made: a request with this many is neither proxied again nor allowed
+/// to schedule callbacks, which ends loops between FastMock instances and loops of a stub onto itself.
+pub const MAX_HOPS: u32 = 3;
+
+/// The hop count of a request from the value of [`HOPS_HEADER`] (unparsable values count as the maximum).
+pub fn hops_from(value: Option<&str>) -> u32 {
+    match value {
+        None => 0,
+        Some(v) => v.trim().parse::<u32>().unwrap_or(MAX_HOPS),
+    }
+}
+
+/// True when the scheme, host or port of a URL template can come from a template expression, so the
+/// destination depends on the request: the static text before the first `{{` must hold the whole
+/// authority, ended by `/`, `?` or `#`.
+pub fn host_is_templated(template: &str) -> bool {
+    let Some(i) = template.find("{{") else {
+        return false;
+    };
+    match template[..i].split_once("://") {
+        Some((_, rest)) => !rest.contains(['/', '?', '#']),
+        None => true,
+    }
 }
 
 #[cfg(test)]
@@ -61,6 +91,7 @@ mod tests {
             "x-envoy-upstream-alt-stat-name",
             "X-FastMock-Body-Base64",
             "x-fastmock-sealed-authorization",
+            "X-FastMock-Proxy-Hops",
         ] {
             assert!(blocked_outbound_header(h), "{h}");
         }
@@ -73,5 +104,35 @@ mod tests {
         ] {
             assert!(!blocked_outbound_header(h), "{h}");
         }
+    }
+
+    #[test]
+    fn templated_hosts_are_detected() {
+        for t in [
+            "{{request.json.callbackUrl}}",
+            "http://{{request.headers.x-host}}/cb",
+            "https://hooks.example.com{{request.path}}",
+            "https://hooks.example.com:{{request.query.port}}/cb",
+            "https://hooks.example.com\\{{request.path}}",
+            "{{#if x}}http://a/{{/if}}",
+        ] {
+            assert!(host_is_templated(t), "{t}");
+        }
+        for t in [
+            "https://hooks.example.com/cb",
+            "https://hooks.example.com/{{request.path}}",
+            "https://hooks.example.com:8443/cb?id={{request.query.id}}",
+            "http://hooks.example.com#{{x}}",
+        ] {
+            assert!(!host_is_templated(t), "{t}");
+        }
+    }
+
+    #[test]
+    fn hop_values() {
+        assert_eq!(hops_from(None), 0);
+        assert_eq!(hops_from(Some(" 2 ")), 2);
+        assert_eq!(hops_from(Some("x")), MAX_HOPS);
+        assert_eq!(hops_from(Some("-1")), MAX_HOPS);
     }
 }

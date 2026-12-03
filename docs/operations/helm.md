@@ -634,6 +634,10 @@ access:
       hosts: [psp.example.com]
       capture:
         kafkaTopics: ["payments.*"]
+      egress:
+        hosts: [api.psp.example.com]
+        ports: [443]
+      stubSecrets: [psp-webhook-key]
     - name: billing
   bindings:
     - subject: token:ci-billing
@@ -648,9 +652,13 @@ access:
 `messaging.capture.allowedKafkaTopics`, `.allowedMqttTopics` and `.allowedAmqpExchanges` for the sources of that
 space; a space can never read more than the server-wide lists allow
 ([Message capture: allow-lists per space](../guide/message-capture.md#allow-lists-per-space)).
+`access.spaces[].egress` (`hosts`, `cidrs`, `ports`) narrows the egress policy of `callbacks.allowedHosts` and
+`callbacks.deniedCidrs` for calls made on behalf of that space
+([Access control: egress lists](access-control.md#egress-lists)), and `access.spaces[].stubSecrets` binds names of
+`secrets.stubSecrets` to the space ([Spaces](access-control.md#spaces)).
 
-The values schema checks names, permission and subject formats, and that capture list entries are names, `prefix*`
-or `*`; the server checks the rest at start-up (unknown
+The values schema checks names, permission and subject formats, that capture list entries are names, `prefix*`
+or `*`, and the shape of egress lists (ports 1 to 65535, at most 100 entries); the server checks the rest at start-up (unknown
 permissions, roles and spaces, `token:` bindings without a matching entry in the tokens Secret). A token that
 should only get space bindings has an empty role in the Secret: `ci-billing::<sha256>`.
 

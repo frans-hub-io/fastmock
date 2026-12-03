@@ -315,7 +315,7 @@ async fn journal_contract() {
 async fn outbox_contract() {
     for (name, s) in all_backends().await {
         let now = Utc::now();
-        let due = CallbackJob::new(
+        let mut due = CallbackJob::new(
             "sms",
             "http://x/cb".into(),
             "POST".into(),
@@ -325,6 +325,8 @@ async fn outbox_contract() {
             2,
         )
         .with_correlation("m1");
+        due.templated_host = true;
+        due.hops = 2;
         let later = CallbackJob::new(
             "sms",
             "http://x/cb".into(),
@@ -344,6 +346,8 @@ async fn outbox_contract() {
             .unwrap();
         assert_eq!(claimed.len(), 1, "{name}");
         assert_eq!(claimed[0].attempts, 1, "{name}");
+        assert!(claimed[0].templated_host, "{name}");
+        assert_eq!(claimed[0].hops, 2, "{name}");
         assert!(
             s.outbox
                 .claim_due(Utc::now(), 10, Duration::from_secs(30))

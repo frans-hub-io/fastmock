@@ -1,5 +1,58 @@
 # Release notes
 
+## Unreleased
+
+### New
+
+- **Egress lists per space.** A space in the access file can list the hosts, address ranges and ports that FastMock
+  may call on behalf of its stubs (`egress.hosts`, `egress.cidrs`, `egress.ports`). The list applies to HTTP and
+  gRPC proxy stubs, callbacks, contract tests and mail provider webhooks of the space, on top of the server-wide
+  egress policy. See [Access control: egress lists](operations/access-control.md#egress-lists).
+- **Stub secrets per space.** `stubSecrets` of a space binds names from `FASTMOCK_STUB_SECRETS` to the spaces
+  that list them. See [Callbacks: HMAC signatures](guide/callbacks.md#hmac-signatures).
+- **Contract secrets bound to scheme and port.** `FASTMOCK_CONTRACT_SECRETS` accepts `host:port`, `https://host`
+  and `https://host:port` targets besides host names. See
+  [Contract testing](guide/contract-testing.md#secrets-and-redaction).
+- **Operator in namespace scope.** The `fastmock-operator` chart (0.3.0) has `rbac.scope: namespace` with
+  `watchNamespaces`: the operator gets a Role and RoleBinding in the watched namespace and no ClusterRole. See
+  [Operator: namespace scope](operations/operator.md#namespace-scope).
+
+### Changed
+
+- **Callback hosts from templates.** A callback whose scheme, host or port comes from a template (for example
+  `{{request.json.callbackUrl}}`) reaches private, shared, loopback and link-local addresses only when its host is
+  listed in `FASTMOCK_CALLBACK_ALLOWED_HOSTS`. The resolved address is checked at connection time. Callback URLs
+  written out in the stub behave as before. See
+  [Callback URLs from the request](guide/callbacks.md#callback-urls-from-the-request).
+- **Plugin callbacks.** `PluginContext::schedule_callback` treats the URL as taken from the request, with the same
+  rule for private addresses; `schedule_static_callback` is new for URLs from the plugin's settings. See
+  [Plugins](guide/plugins.md#callbacks-state-and-secrets).
+- **Callback loops.** Callbacks carry the hop counter `x-fastmock-proxy-hops` like proxied requests, and a request
+  that already went through 3 FastMock hops schedules no callbacks (`callback loop`). The header can no longer be
+  set in stub callback or proxy headers.
+- A callback whose host resolves only to denied addresses now fails at once with
+  `blocked by egress policy: ...` and is counted as `result="blocked"`, instead of being retried as a connection
+  error.
+- **Images.** Both images run on `gcr.io/distroless/static-debian13:nonroot` with statically linked (musl)
+  binaries, and the binaries embed their dependency list (`cargo auditable`), which image scanners read.
+
+### Upgrading
+
+- One PostgreSQL migration adds two columns with defaults to `fm_outbox` (`templated_host`, `hops`). Older replicas
+  keep working during a rolling update; callbacks they schedule are treated as having a static host.
+- Callbacks that take their whole URL or host from the request and go to services on private addresses need these
+  hosts in `FASTMOCK_CALLBACK_ALLOWED_HOSTS` (for example `*.svc.cluster.local`). Without the list such callbacks
+  now fail with `blocked by egress policy: the host ... comes from a template ...`.
+- Plugins whose callbacks go to private addresses taken from their settings switch to
+  `schedule_static_callback`; callbacks to URLs from the request need their hosts in
+  `FASTMOCK_CALLBACK_ALLOWED_HOSTS` like stub callbacks.
+- Access files, `FASTMOCK_STUB_SECRETS` and `FASTMOCK_CONTRACT_SECRETS` keep working unchanged: spaces without
+  `egress` or `stubSecrets` behave as before, and contract secrets bound to host names match any scheme and port.
+- Stubs of a space that reference a secret reserved by another space's `stubSecrets` are refused when saved; such
+  stubs stored earlier fail their callbacks with `secret ... is not configured or not available to this space`.
+- The images no longer contain glibc: images built `FROM` them that add dynamically linked programs need another
+  base.
+
 ## 0.1.0-dev16
 
 Published as `franshub/fastmock:0.1.0-dev16` and `franshub/fastmock-operator:0.1.0-dev16` for `linux/amd64` and

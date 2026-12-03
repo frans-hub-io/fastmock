@@ -64,6 +64,27 @@
     "watchNamespace": {
       "type": "string"
     },
+    "watchNamespaces": {
+      "type": "array",
+      "maxItems": 1,
+      "items": {
+        "type": "string",
+        "minLength": 1
+      }
+    },
+    "rbac": {
+      "type": "object",
+      "properties": {
+        "scope": {
+          "type": "string",
+          "enum": [
+            "cluster",
+            "namespace"
+          ]
+        }
+      },
+      "additionalProperties": false
+    },
     "policy": {
       "type": "object",
       "properties": {

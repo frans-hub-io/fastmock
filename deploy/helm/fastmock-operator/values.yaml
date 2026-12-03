@@ -13,6 +13,11 @@ server:
 
 watchNamespace: ""
 
+watchNamespaces: []
+
+rbac:
+  scope: cluster
+
 policy:
   spaceFromNamespace: false
 

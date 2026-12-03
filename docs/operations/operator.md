@@ -36,7 +36,9 @@ Helm installs the CRDs (`fastmocks.fastmock.franshub.io`, `mockapis.fastmock.fra
 | `server.image.repository`, `server.image.tag` | `fastmock`, chart `appVersion` | Default FastMock image for `FastMock`s without `spec.image` (`FASTMOCK_OPERATOR_SERVER_IMAGE`). |
 | `server.allowedImagePrefixes` | `[]` (the repository of the default image) | Image prefixes a `FastMock` may use (`FASTMOCK_OPERATOR_ALLOWED_IMAGE_PREFIXES`). |
 | `policy.spaceFromNamespace` | `false` | `FASTMOCK_OPERATOR_SPACE_FROM_NAMESPACE`: put the stubs of every `MockApi` into the space named like its namespace; a `MockApi` with another `spec.space` fails with `SyncFailed`. |
-| `watchNamespace` | `""` (all namespaces) | Watch only one namespace; the operator then gets a Role instead of a ClusterRole. |
+| `watchNamespace` | `""` (all namespaces) | Watch only one namespace; the operator then gets a Role instead of a ClusterRole. Same as `rbac.scope: namespace` with that namespace in `watchNamespaces`. |
+| `rbac.scope` | `cluster` | `cluster`: a ClusterRole and ClusterRoleBinding, the operator watches all namespaces. `namespace`: a Role and RoleBinding in the watched namespace, no ClusterRole; see [namespace scope](#namespace-scope). Any other value fails the render. |
+| `watchNamespaces` | `[]` (the release namespace in namespace scope) | The namespace the operator watches, as a one-entry list; needs `rbac.scope: namespace`. Not combinable with `watchNamespace`. |
 | `logLevel` | `info` | Operator log level. |
 | `resources` | requests `50m`/`64Mi`, limits `500m`/`256Mi` | |
 | `metrics.serviceMonitor.enabled`, `.interval` | `false`, `30s` | ServiceMonitor for the operator's `/metrics`. |
@@ -475,7 +477,7 @@ namespaces should get mock servers.
 
 ## RBAC
 
-The chart grants the operator (as a ClusterRole, or a Role in `watchNamespace`):
+The chart grants the operator (as a ClusterRole, or a Role in the watched namespace, see [namespace scope](#namespace-scope)):
 
 | API group | Resources | Verbs |
 |---|---|---|
@@ -508,6 +510,22 @@ people and pipelines that may change all of its spaces, or turn on `policy.space
 `MockApi` to the space named like its namespace. Teams that need their own spaces on a shared server without
 access to each other's can use the admin API with [space-bound tokens](access-control.md#bindings) instead of
 `MockApi` resources.
+
+### Namespace scope
+
+With `rbac.scope: namespace` the chart renders a Role and RoleBinding with the rules above in the watched namespace
+instead of a ClusterRole and ClusterRoleBinding, so the operator holds no permission on Secrets, ConfigMaps or any
+other resource outside it. The watched namespace is the single entry of `watchNamespaces`, or the release
+namespace when the list is empty, and is passed to the operator as `FASTMOCK_OPERATOR_NAMESPACE`; the operator
+then lists and watches only that namespace. The ServiceAccount stays in the release namespace and the RoleBinding
+points at it. The CRDs are installed by Helm, so the operator needs no cluster-wide permission at all.
+
+```yaml
+rbac:
+  scope: namespace
+watchNamespaces:
+  - mocks
+```
 
 ## Monitoring the operator
 

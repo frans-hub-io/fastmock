@@ -22,6 +22,11 @@ access:
       capture:
         kafkaTopics: ["payments.*"]
         amqpExchanges: [payments]
+      egress:
+        hosts: [api.psp.example.com, "*.payments.svc.cluster.local"]
+        cidrs: [198.51.100.0/24, "2001:db8::/32"]
+        ports: [443]
+      stubSecrets: [psp-webhook-key]
     - name: billing
       capture:
         mqttTopics: []
