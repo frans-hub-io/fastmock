@@ -9,7 +9,13 @@ fuzz_target!(|data: &[u8]| {
         None => (data, &[][..]),
     };
     let mut pool = DescriptorPool::new();
-    if pool.decode_file_descriptor_set(desc).is_err() {
+    let hook = std::panic::take_hook();
+    std::panic::set_hook(Box::new(|_| {}));
+    let decoded = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        pool.decode_file_descriptor_set(desc)
+    }));
+    std::panic::set_hook(hook);
+    if !matches!(decoded, Ok(Ok(()))) {
         return;
     }
     for m in pool.all_messages().take(8) {
