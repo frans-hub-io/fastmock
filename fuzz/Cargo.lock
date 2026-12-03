@@ -423,7 +423,7 @@ dependencies = [
 
 [[package]]
 name = "fastmock-core"
-version = "0.1.0-dev15"
+version = "0.1.0-dev16"
 dependencies = [
  "anyhow",
  "async-trait",
