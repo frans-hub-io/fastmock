@@ -387,8 +387,8 @@ when this page is opened; it does not contact any external service.
 
   Scripts come only from the binary: no inline scripts, no `eval`, no CDN. The style nonce is new for every load
   of the page and lets the editor and dialog components add their style sheets; inline `style` attributes stay
-  blocked. Responses also carry `X-Content-Type-Options: nosniff`, `X-Frame-Options: DENY` and
-  `Referrer-Policy: no-referrer`.
+  blocked. Responses also carry `X-Content-Type-Options: nosniff`, `X-Frame-Options: DENY`,
+  `Referrer-Policy: no-referrer` and `Cross-Origin-Opener-Policy: same-origin`.
 - **No HTML from data.** Request bodies, stub names, headers and every other value are rendered as text.
 - **Token handling** as described in [Signing in](#signing-in-permissions-and-signing-out); the token never
   appears in URLs. SSO sessions use the server's `HttpOnly` cookie and the `X-FastMock-Request` header; cookies

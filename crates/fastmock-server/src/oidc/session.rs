@@ -3,40 +3,19 @@
 
 use std::time::Duration;
 
-use base64::Engine as _;
-use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use fastmock_core::HotStore;
 use serde::{Deserialize, Serialize};
-use sha2::{Digest, Sha256};
 
 const SESSION_PREFIX: &str = "oidc:session:";
 const LOGIN_PREFIX: &str = "oidc:login:";
-pub const LOGIN_TTL: Duration = Duration::from_secs(600);
-pub const MAX_GROUPS: usize = 256;
-pub const MAX_NAME_BYTES: usize = 256;
-
-/// 256 random bits, base64url (43 characters).
-pub fn random_secret() -> String {
-    let b: [u8; 32] = rand::random();
-    URL_SAFE_NO_PAD.encode(b)
-}
-
-pub fn looks_like_secret(v: &str) -> bool {
-    v.len() == 43
-        && v.bytes()
-            .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
-}
-
-pub fn digest(v: &str) -> String {
-    hex::encode(Sha256::digest(v.as_bytes()))
-}
+pub use franshub_oidc::session::{
+    LOGIN_TTL, MAX_GROUPS, MAX_ID_TOKEN_BYTES, MAX_NAME_BYTES, digest, looks_like_secret,
+    random_secret,
+};
 
 pub fn now_ms() -> i64 {
     chrono::Utc::now().timestamp_millis()
 }
-
-/// Longest ID token kept for the logout hint; a larger one is dropped and logout goes without the hint.
-pub const MAX_ID_TOKEN_BYTES: usize = 16 * 1024;
 
 #[derive(Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]

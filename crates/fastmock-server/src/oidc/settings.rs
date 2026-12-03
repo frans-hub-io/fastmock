@@ -68,14 +68,7 @@ const VARS: &[&str] = &[
 ];
 
 /// `localhost`, `127.0.0.1` or `::1`: the only hosts that may use plain http.
-pub fn is_loopback(u: &Url) -> bool {
-    match u.host() {
-        Some(url::Host::Domain(d)) => d.eq_ignore_ascii_case("localhost"),
-        Some(url::Host::Ipv4(ip)) => ip == std::net::Ipv4Addr::LOCALHOST,
-        Some(url::Host::Ipv6(ip)) => ip == std::net::Ipv6Addr::LOCALHOST,
-        None => false,
-    }
-}
+pub use franshub_oidc::settings::is_loopback;
 
 fn http_url(raw: &str, var: &str) -> anyhow::Result<Url> {
     let u = Url::parse(raw.trim()).with_context(|| format!("FASTMOCK_{var} is not a URL"))?;

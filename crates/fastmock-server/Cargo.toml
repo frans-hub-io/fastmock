@@ -29,6 +29,12 @@ fastmock-brokers.workspace = true
 fastmock-mail.workspace = true
 apache-avro.workspace = true
 fastmock-store.workspace = true
+franshub-access.workspace = true
+franshub-auth.workspace = true
+franshub-http.workspace = true
+franshub-observe.workspace = true
+franshub-oidc.workspace = true
+franshub-redact.workspace = true
 futures = "0.3"
 hex.workspace = true
 http.workspace = true
@@ -36,16 +42,11 @@ http-body-util.workspace = true
 prost-reflect.workspace = true
 prost.workspace = true
 regex.workspace = true
-aho-corasick = "1.1"
 ipnet = "2.12"
 metrics.workspace = true
 metrics-exporter-prometheus.workspace = true
 miniz_oxide = "0.9"
 opentelemetry = "0.33"
-opentelemetry-appender-tracing = "0.33"
-opentelemetry-otlp = { version = "0.33", default-features = false, features = ["http-proto", "reqwest-blocking-client", "trace", "logs", "metrics"] }
-otlp-reqwest = { package = "reqwest", version = "0.13", default-features = false, features = ["blocking", "rustls-no-provider"] }
-opentelemetry_sdk = { version = "0.33", features = ["rt-tokio"] }
 rand.workspace = true
 ring = "0.17"
 rustls.workspace = true
@@ -62,7 +63,6 @@ tower.workspace = true
 tower-http.workspace = true
 tracing.workspace = true
 tracing-opentelemetry = "0.34"
-tracing-subscriber.workspace = true
 url = "2"
 uuid.workspace = true
 utoipa.workspace = true
@@ -72,6 +72,7 @@ rmcp.workspace = true
 schemars.workspace = true
 
 [dev-dependencies]
+tracing-subscriber.workspace = true
 hmac.workspace = true
 async-trait.workspace = true
 prost-types = "0.14"

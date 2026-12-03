@@ -148,14 +148,11 @@ pub struct Authenticator {
     access: Arc<AccessConfig>,
 }
 
-pub fn hash_token(token: &str) -> String {
-    hex::encode(Sha256::digest(token.as_bytes()))
-}
+/// Lowercase hex SHA-256 of a token value, as static token entries and the token store keep it.
+pub use franshub_auth::hash_token;
 
-pub fn generate_token() -> String {
-    let bytes: [u8; 32] = rand::random();
-    format!("fm_{}", hex::encode(bytes))
-}
+/// A new managed token value (`fm_` and 64 hex digits).
+pub use crate::tokens::generate_token;
 
 struct RawEntry {
     name: String,

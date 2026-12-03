@@ -1,127 +1,35 @@
 use std::collections::HashMap;
 
-use metrics_exporter_prometheus::{Matcher, PrometheusBuilder, PrometheusHandle};
+use metrics_exporter_prometheus::PrometheusHandle;
 use opentelemetry::propagation::{Extractor, Injector};
-use opentelemetry::trace::{TraceContextExt, TracerProvider as _};
-use opentelemetry_sdk::Resource;
-use opentelemetry_sdk::logs::SdkLoggerProvider;
-use opentelemetry_sdk::propagation::TraceContextPropagator;
-use opentelemetry_sdk::trace::SdkTracerProvider;
+use opentelemetry::trace::TraceContextExt;
 use tracing_opentelemetry::OpenTelemetrySpanExt;
-use tracing_subscriber::layer::SubscriberExt;
-use tracing_subscriber::util::SubscriberInitExt;
-use tracing_subscriber::{EnvFilter, Layer};
 
 use crate::config::LogFormat;
 
-pub struct Telemetry {
-    pub prometheus: PrometheusHandle,
-    pub otel_enabled: bool,
-    tracer: Option<SdkTracerProvider>,
-    logger: Option<SdkLoggerProvider>,
-}
+pub use franshub_observe::Telemetry;
 
-fn otel_requested() -> bool {
-    let disabled = std::env::var("OTEL_SDK_DISABLED")
-        .map(|v| v.eq_ignore_ascii_case("true"))
-        .unwrap_or(false);
-    !disabled
-        && [
-            "OTEL_EXPORTER_OTLP_ENDPOINT",
-            "OTEL_EXPORTER_OTLP_TRACES_ENDPOINT",
-            "OTEL_EXPORTER_OTLP_LOGS_ENDPOINT",
-        ]
-        .iter()
-        .any(|k| std::env::var(k).map(|v| !v.is_empty()).unwrap_or(false))
-}
-
+/// Installs the Prometheus recorder (latency buckets for every `_seconds` histogram); once per
+/// process.
 pub fn prometheus() -> anyhow::Result<PrometheusHandle> {
-    let buckets = [
-        0.001, 0.0025, 0.005, 0.01, 0.025, 0.05, 0.1, 0.25, 0.5, 1.0, 2.5, 5.0, 10.0, 30.0, 60.0,
-        300.0,
-    ];
-    Ok(PrometheusBuilder::new()
-        .set_buckets_for_metric(Matcher::Suffix("_seconds".into()), &buckets)?
-        .install_recorder()?)
+    franshub_observe::install_prometheus()
 }
 
+/// Logs (`FASTMOCK_LOG_FORMAT`, `RUST_LOG`), OTLP traces and logs when an
+/// `OTEL_EXPORTER_OTLP_*ENDPOINT` is set, the Prometheus recorder and `fastmock_build_info`.
 pub fn init(format: LogFormat) -> anyhow::Result<Telemetry> {
-    let prometheus = prometheus()?;
-    opentelemetry::global::set_text_map_propagator(TraceContextPropagator::new());
-    let filter = || {
-        EnvFilter::try_from_default_env().unwrap_or_else(|_| {
-            EnvFilter::new("info,sqlx=warn,hyper=warn,h2=warn,reqwest=warn,opentelemetry=warn")
-        })
-    };
-    let fmt_layer = match format {
-        LogFormat::Json => tracing_subscriber::fmt::layer()
-            .json()
-            .flatten_event(true)
-            .with_current_span(true)
-            .with_span_list(false)
-            .with_filter(filter())
-            .boxed(),
-        LogFormat::Text => tracing_subscriber::fmt::layer()
-            .with_filter(filter())
-            .boxed(),
-    };
-    let (tracer, logger) = if otel_requested() {
-        let resource = Resource::builder()
-            .with_service_name(
-                std::env::var("OTEL_SERVICE_NAME").unwrap_or_else(|_| "fastmock".into()),
-            )
-            .build();
-        let span_exporter = opentelemetry_otlp::SpanExporter::builder()
-            .with_http()
-            .build()?;
-        let tracer = SdkTracerProvider::builder()
-            .with_batch_exporter(span_exporter)
-            .with_resource(resource.clone())
-            .build();
-        let log_exporter = opentelemetry_otlp::LogExporter::builder()
-            .with_http()
-            .build()?;
-        let logger = SdkLoggerProvider::builder()
-            .with_batch_exporter(log_exporter)
-            .with_resource(resource)
-            .build();
-        opentelemetry::global::set_tracer_provider(tracer.clone());
-        (Some(tracer), Some(logger))
-    } else {
-        (None, None)
-    };
-    let otel_trace_layer = tracer.as_ref().map(|t| {
-        tracing_opentelemetry::layer()
-            .with_tracer(t.tracer("fastmock"))
-            .with_filter(filter())
-    });
-    let otel_log_layer = logger.as_ref().map(|l| {
-        opentelemetry_appender_tracing::layer::OpenTelemetryTracingBridge::new(l)
-            .with_filter(filter())
-    });
-    tracing_subscriber::registry()
-        .with(fmt_layer)
-        .with(otel_trace_layer)
-        .with(otel_log_layer)
-        .try_init()?;
-    metrics::gauge!("fastmock_build_info", "version" => env!("CARGO_PKG_VERSION")).set(1.0);
-    Ok(Telemetry {
-        prometheus,
-        otel_enabled: tracer.is_some(),
-        tracer,
-        logger,
-    })
-}
-
-impl Telemetry {
-    pub fn shutdown(&self) {
-        if let Some(t) = &self.tracer {
-            let _ = t.shutdown();
-        }
-        if let Some(l) = &self.logger {
-            let _ = l.shutdown();
-        }
-    }
+    let mut cfg = franshub_observe::TelemetryConfig::new(
+        "fastmock",
+        match format {
+            LogFormat::Json => franshub_observe::LogFormat::Json,
+            LogFormat::Text => franshub_observe::LogFormat::Text,
+        },
+    );
+    cfg.build_info = Some((
+        "fastmock_build_info".into(),
+        env!("CARGO_PKG_VERSION").into(),
+    ));
+    franshub_observe::init(cfg)
 }
 
 struct HeaderExtract<'a>(&'a http::HeaderMap);

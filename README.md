@@ -161,6 +161,12 @@ cargo run -p fastmock-operator -- crd > deploy/helm/fastmock-operator/crds/fastm
 The web UI lives in `ui/` (React, TypeScript, Vite); `npm ci && npm run build` there before `cargo build` embeds
 it into the binary.
 
+Access tokens, OIDC token validation, redaction, TLS, security headers and telemetry set-up come from the shared
+[FransHub platform](https://github.com/frans-hub-io/franshub-platform) crates, pinned to one commit in
+`Cargo.toml`; Cargo fetches them like any other dependency. To build against a local checkout of the platform
+next to this repository instead, add `--config .cargo/local-platform.toml` to `cargo` commands (it rewrites
+`Cargo.lock`; do not commit that change).
+
 Workspace: `fastmock-core` (model, matching, templates, engine, importers), `fastmock-store` (PostgreSQL and
 Valkey), `fastmock-kafka`, `fastmock-server` (binary `fastmock`),
 `fastmock-operator`.

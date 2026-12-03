@@ -1,6 +1,6 @@
-use std::collections::{BTreeSet, HashMap};
-use std::sync::{Arc, Mutex};
-use std::time::{Duration, Instant};
+use std::collections::BTreeSet;
+use std::sync::Arc;
+use std::time::Duration;
 
 use axum::extract::{Extension, Path, Query, State};
 use axum::http::StatusCode;
@@ -14,199 +14,163 @@ use uuid::Uuid;
 
 use crate::access::{ALL_SPACES, Binding, BindingScope, PermSet, Permission, PrincipalKind};
 use crate::admin::{ApiError, ApiResult, ErrorBody, audit_event_in, bad, not_found, require};
-use crate::auth::{Authenticator, Principal, generate_token, hash_token};
+use crate::auth::{Authenticator, Principal, hash_token};
 use crate::state::AppState;
 
-const CACHE_MAX: usize = 16_384;
-const NEGATIVE_MAX: usize = 4_096;
-const TOUCHED_MAX: usize = 16_384;
-const TOUCH_EVERY: Duration = Duration::from_secs(60);
 const MAX_NAME: usize = 128;
 const MAX_DESCRIPTION: usize = 1024;
 /// Revoked and expired tokens are kept this long for inspection, then deleted.
 pub const KEEP_INACTIVE_DAYS: i64 = 90;
+/// Prefix of managed token values.
+pub const TOKEN_PREFIX: &str = "fm_";
 
-/// Lookups by hash: known tokens, and hashes the store does not know (bounded separately, since anyone
-/// can present them).
-#[derive(Default)]
-struct Cache {
-    known: HashMap<String, (Instant, Arc<ApiToken>)>,
-    unknown: HashMap<String, Instant>,
-}
+/// A lookup of a presented value: the platform's, holding the platform's view of the token
+/// (`scopes` are the token's spaces).
+pub use franshub_auth::Lookup;
 
-/// Managed tokens: the store and a per-replica cache of lookups by hash. Cache entries live at most
-/// `ttl`, so a revocation on another replica takes effect within it; expiry is checked on every use.
-pub struct TokenService {
-    store: Arc<dyn TokenStore>,
-    ttl: Duration,
-    cache: Mutex<Cache>,
-    touched: Mutex<HashMap<Uuid, Instant>>,
-    /// Whether the store holds any token, and when that was read: an empty store answers unknown
-    /// values without a lookup.
-    any: Mutex<Option<(Instant, bool)>>,
-}
-
-pub enum Lookup {
-    Valid(Arc<ApiToken>),
-    Expired(Arc<ApiToken>),
-    Revoked(Arc<ApiToken>),
-    Unknown,
-}
+static FORMAT: std::sync::LazyLock<franshub_auth::TokenFormat> = std::sync::LazyLock::new(|| {
+    franshub_auth::TokenFormat::new(TOKEN_PREFIX).expect("the managed token prefix is valid")
+});
 
 /// The managed token format: `fm_` and 64 lowercase hex digits. Other values never reach the store.
 pub fn looks_managed(value: &str) -> bool {
-    value.len() == 67
-        && value.starts_with("fm_")
-        && value[3..]
-            .bytes()
-            .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+    FORMAT.matches(value)
+}
+
+/// A new managed token value (`fm_` and 256 random bits as hex).
+pub fn generate_token() -> String {
+    FORMAT.generate().expose().to_string()
+}
+
+/// Managed tokens: FastMock's store (`fm_api_tokens` in PostgreSQL, or memory) behind the
+/// platform's cached lookup service. Cache entries live at most `ttl`, so a revocation on another
+/// replica takes effect within it; expiry is checked on every use; the last use is written at
+/// most once a minute per token and replica.
+pub struct TokenService {
+    store: Arc<dyn TokenStore>,
+    lookups: franshub_auth::TokenService,
 }
 
 impl TokenService {
     pub fn new(store: Arc<dyn TokenStore>, ttl: Duration) -> Self {
+        let platform: Arc<dyn franshub_auth::TokenStore> = Arc::new(PlatformTokens(store.clone()));
         Self {
             store,
-            ttl,
-            cache: Mutex::new(Cache::default()),
-            touched: Mutex::new(HashMap::new()),
-            any: Mutex::new(None),
+            lookups: franshub_auth::TokenService::new(platform, FORMAT.clone(), ttl),
         }
-    }
-
-    /// Whether the store may hold the presented token. A failed read keeps a previous "empty" answer,
-    /// which only rejects; otherwise the error stands.
-    async fn store_has_tokens(&self) -> anyhow::Result<bool> {
-        let last = *self.any.lock().unwrap_or_else(|e| e.into_inner());
-        if let Some((at, any)) = last
-            && at.elapsed() < self.ttl
-        {
-            return Ok(any);
-        }
-        match self.store.has_any().await {
-            Ok(any) => {
-                *self.any.lock().unwrap_or_else(|e| e.into_inner()) = Some((Instant::now(), any));
-                Ok(any)
-            }
-            Err(e) => match last {
-                Some((_, false)) => {
-                    tracing::warn!(error = %e, "checking for managed tokens failed; the store held none");
-                    Ok(false)
-                }
-                _ => Err(e),
-            },
-        }
-    }
-
-    /// Records that the store now holds a token.
-    pub fn note_created(&self) {
-        *self.any.lock().unwrap_or_else(|e| e.into_inner()) = Some((Instant::now(), true));
     }
 
     pub fn store(&self) -> &Arc<dyn TokenStore> {
         &self.store
     }
 
-    fn cached(&self, hash: &str) -> Option<Option<Arc<ApiToken>>> {
-        let c = self.cache.lock().unwrap_or_else(|e| e.into_inner());
-        if let Some((at, t)) = c.known.get(hash)
-            && at.elapsed() < self.ttl
-        {
-            return Some(Some(t.clone()));
-        }
-        c.unknown
-            .get(hash)
-            .filter(|at| at.elapsed() < self.ttl)
-            .map(|_| None)
-    }
-
-    fn remember(&self, hash: String, token: Option<Arc<ApiToken>>) {
-        let ttl = self.ttl;
-        let mut c = self.cache.lock().unwrap_or_else(|e| e.into_inner());
-        match token {
-            Some(t) => {
-                c.unknown.remove(&hash);
-                if c.known.len() >= CACHE_MAX {
-                    c.known.retain(|_, (at, _)| at.elapsed() < ttl);
-                    if c.known.len() >= CACHE_MAX {
-                        c.known.clear();
-                    }
-                }
-                c.known.insert(hash, (Instant::now(), t));
-            }
-            None => {
-                c.known.remove(&hash);
-                if c.unknown.len() >= NEGATIVE_MAX {
-                    c.unknown.retain(|_, at| at.elapsed() < ttl);
-                    if c.unknown.len() >= NEGATIVE_MAX {
-                        c.unknown.clear();
-                    }
-                }
-                c.unknown.insert(hash, Instant::now());
-            }
-        }
+    /// Records that the store now holds a token.
+    pub fn note_created(&self) {
+        self.lookups.note_created();
     }
 
     pub fn forget(&self, hash: &str) {
-        let mut c = self.cache.lock().unwrap_or_else(|e| e.into_inner());
-        c.known.remove(hash);
-        c.unknown.remove(hash);
+        self.lookups.forget(hash);
     }
 
     pub async fn lookup(&self, value: &str) -> anyhow::Result<Lookup> {
-        let hash = hash_token(value);
-        let token = match self.cached(&hash) {
-            Some(t) => t,
-            None if !self.store_has_tokens().await? => None,
-            None => {
-                let t = self.store.by_hash(&hash).await?.map(Arc::new);
-                self.remember(hash, t.clone());
-                t
-            }
-        };
-        Ok(match token {
-            None => Lookup::Unknown,
-            Some(t) => match t.status(Utc::now()) {
-                ApiTokenStatus::Active => Lookup::Valid(t),
-                ApiTokenStatus::Expired => Lookup::Expired(t),
-                ApiTokenStatus::Revoked => Lookup::Revoked(t),
-            },
-        })
+        self.lookups.lookup(value).await
     }
 
     /// Records the use of a token in the background, at most once per minute per token and replica.
     pub fn touch(&self, id: Uuid) {
-        {
-            let mut m = self.touched.lock().unwrap_or_else(|e| e.into_inner());
-            if m.get(&id).is_some_and(|t| t.elapsed() < TOUCH_EVERY) {
-                return;
-            }
-            if m.len() >= TOUCHED_MAX {
-                m.retain(|_, t| t.elapsed() < TOUCH_EVERY);
-                if m.len() >= TOUCHED_MAX {
-                    m.clear();
-                }
-            }
-            m.insert(id, Instant::now());
+        self.lookups.touch(id);
+    }
+}
+
+/// FastMock's token store seen through the platform's `TokenStore` trait: the same records, with
+/// `spaces` named `scopes`.
+struct PlatformTokens(Arc<dyn TokenStore>);
+
+fn to_platform(t: ApiToken) -> franshub_auth::ApiToken {
+    franshub_auth::ApiToken {
+        id: t.id,
+        name: t.name,
+        sha256: t.sha256,
+        role: t.role,
+        scopes: t.spaces,
+        global: t.global,
+        description: t.description,
+        created_by: t.created_by,
+        created_at: t.created_at,
+        expires_at: t.expires_at,
+        last_used_at: t.last_used_at,
+        revoked_at: t.revoked_at,
+        revoked: t.revoked,
+        parent_id: t.parent_id,
+    }
+}
+
+fn from_platform(t: &franshub_auth::ApiToken) -> ApiToken {
+    ApiToken {
+        id: t.id,
+        name: t.name.clone(),
+        sha256: t.sha256.clone(),
+        role: t.role.clone(),
+        spaces: t.scopes.clone(),
+        global: t.global,
+        description: t.description.clone(),
+        created_by: t.created_by.clone(),
+        created_at: t.created_at,
+        expires_at: t.expires_at,
+        last_used_at: t.last_used_at,
+        revoked_at: t.revoked_at,
+        revoked: t.revoked,
+        parent_id: t.parent_id,
+    }
+}
+
+#[async_trait::async_trait]
+impl franshub_auth::TokenStore for PlatformTokens {
+    async fn create(
+        &self,
+        t: &franshub_auth::ApiToken,
+        now: DateTime<Utc>,
+    ) -> anyhow::Result<bool> {
+        self.0.create(&from_platform(t), now).await
+    }
+    async fn get(&self, id: Uuid) -> anyhow::Result<Option<franshub_auth::ApiToken>> {
+        Ok(self.0.get(id).await?.map(to_platform))
+    }
+    async fn by_hash(&self, sha256: &str) -> anyhow::Result<Option<franshub_auth::ApiToken>> {
+        Ok(self.0.by_hash(sha256).await?.map(to_platform))
+    }
+    async fn list(&self) -> anyhow::Result<Vec<franshub_auth::ApiToken>> {
+        Ok(self.0.list().await?.into_iter().map(to_platform).collect())
+    }
+    async fn revoke(&self, id: Uuid, at: DateTime<Utc>) -> anyhow::Result<bool> {
+        self.0.revoke(id, at).await
+    }
+    async fn has_any(&self) -> anyhow::Result<bool> {
+        self.0.has_any().await
+    }
+    async fn touch(&self, id: Uuid, at: DateTime<Utc>) -> anyhow::Result<()> {
+        let r = self.0.touch(id, at).await;
+        if r.is_err() {
+            metrics::counter!("fastmock_store_errors_total", "store" => "tokens").increment(1);
         }
-        let store = self.store.clone();
-        tokio::spawn(async move {
-            if let Err(e) = store.touch(id, stored_precision(Utc::now())).await {
-                metrics::counter!("fastmock_store_errors_total", "store" => "tokens").increment(1);
-                tracing::warn!(error = %e, token_id = %id, "recording the last use of a token failed");
-            }
-        });
+        r
+    }
+    async fn count_active(&self, now: DateTime<Utc>) -> anyhow::Result<i64> {
+        self.0.count_active(now).await
+    }
+    async fn purge_inactive_before(&self, at: DateTime<Utc>) -> anyhow::Result<u64> {
+        self.0.purge_inactive_before(at).await
     }
 }
 
 /// The principal of a managed token, or `None` when its role no longer exists.
-pub fn principal_of(auth: &Authenticator, t: &ApiToken) -> Option<Principal> {
+pub fn principal_of(auth: &Authenticator, t: &franshub_auth::ApiToken) -> Option<Principal> {
     let perms = auth.access().role(&t.role)?;
-    let scope = if t.global {
-        BindingScope::Global
-    } else if all_spaces(t) {
-        BindingScope::AllSpaces
-    } else {
-        BindingScope::Spaces(t.spaces.clone())
+    let scope = match t.binding_scopes() {
+        franshub_access::Scopes::Global => BindingScope::Global,
+        franshub_access::Scopes::All => BindingScope::AllSpaces,
+        franshub_access::Scopes::List(spaces) => BindingScope::Spaces(spaces),
     };
     let binding = Binding {
         role: t.role.clone(),
@@ -984,15 +948,13 @@ mod tests {
         assert!(matches!(svc.lookup(&v).await.unwrap(), Lookup::Valid(_)));
         tokio::time::sleep(Duration::from_millis(250)).await;
         assert!(matches!(svc.lookup(&v).await.unwrap(), Lookup::Revoked(_)));
-        for _ in 0..(NEGATIVE_MAX + 10) {
+        for _ in 0..4_106 {
             assert!(matches!(
                 svc.lookup(&generate_token()).await.unwrap(),
                 Lookup::Unknown
             ));
         }
-        let c = svc.cache.lock().unwrap();
-        assert!(c.unknown.len() <= NEGATIVE_MAX);
-        assert_eq!(c.known.len(), 1);
+        assert!(matches!(svc.lookup(&v).await.unwrap(), Lookup::Revoked(_)));
     }
 
     #[derive(Default)]

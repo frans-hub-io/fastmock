@@ -1,17 +1,12 @@
 use std::sync::Arc;
 use std::time::Duration;
 
-use anyhow::Context;
 use axum::Router;
 use axum::body::Body;
 use hyper::body::Incoming;
 use hyper_util::rt::{TokioExecutor, TokioIo, TokioTimer};
 use hyper_util::server::conn::auto::Builder;
 use hyper_util::service::TowerToHyperService;
-use rustls::RootCertStore;
-use rustls::pki_types::pem::PemObject;
-use rustls::pki_types::{CertificateDer, PrivateKeyDer};
-use rustls::server::WebPkiClientVerifier;
 use sha2::{Digest, Sha256};
 use tokio::net::TcpListener;
 use tokio::sync::watch;
@@ -24,40 +19,15 @@ pub const CLIENT_CERT_HEADER: &str = "x-fastmock-client-cert-sha256";
 #[derive(Clone, Debug)]
 pub struct ClientCert(pub String);
 
+/// The rustls configuration of the listeners (`FASTMOCK_TLS_*`): ring, TLS 1.2 and 1.3, ALPN h2 and
+/// http/1.1, optional client certificates; built by the platform crate `franshub-http`.
 pub fn server_config(s: &TlsSettings) -> anyhow::Result<Arc<rustls::ServerConfig>> {
-    let certs: Vec<CertificateDer<'static>> = CertificateDer::pem_file_iter(&s.cert_file)
-        .with_context(|| format!("reading {}", s.cert_file.display()))?
-        .collect::<Result<_, _>>()?;
-    if certs.is_empty() {
-        anyhow::bail!("{} contains no certificates", s.cert_file.display());
-    }
-    let key = PrivateKeyDer::from_pem_file(&s.key_file)
-        .with_context(|| format!("reading {}", s.key_file.display()))?;
-    let provider = Arc::new(rustls::crypto::ring::default_provider());
-    let builder = rustls::ServerConfig::builder_with_provider(provider.clone())
-        .with_safe_default_protocol_versions()?;
-    let mut cfg = match &s.client_ca_file {
-        Some(ca) => {
-            let mut roots = RootCertStore::empty();
-            for c in CertificateDer::pem_file_iter(ca)
-                .with_context(|| format!("reading {}", ca.display()))?
-            {
-                roots.add(c?)?;
-            }
-            let v = WebPkiClientVerifier::builder_with_provider(Arc::new(roots), provider);
-            let v = if s.client_auth_required {
-                v.build()?
-            } else {
-                v.allow_unauthenticated().build()?
-            };
-            builder
-                .with_client_cert_verifier(v)
-                .with_single_cert(certs, key)?
-        }
-        None => builder.with_no_client_auth().with_single_cert(certs, key)?,
-    };
-    cfg.alpn_protocols = vec![b"h2".to_vec(), b"http/1.1".to_vec()];
-    Ok(Arc::new(cfg))
+    franshub_http::server_config(&franshub_http::TlsFiles {
+        cert_file: s.cert_file.clone(),
+        key_file: s.key_file.clone(),
+        client_ca_file: s.client_ca_file.clone(),
+        client_auth_required: s.client_auth_required,
+    })
 }
 
 async fn connection<I>(

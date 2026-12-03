@@ -153,6 +153,17 @@ jobs:
           docker logs rabbitmq
           exit 1
       - if: matrix.lint
+        name: check that every platform crate comes from one pinned commit
+        run: |
+          revs=$(grep -E '^franshub-[a-z-]+ = ' Cargo.toml | grep -oE 'rev = "[0-9a-f]{40}"' | sort -u | wc -l)
+          crates=$(grep -cE '^franshub-[a-z-]+ = ' Cargo.toml)
+          pinned=$(grep -E '^franshub-[a-z-]+ = ' Cargo.toml | grep -cE 'git = "https://github.com/frans-hub-io/franshub-platform", rev = "[0-9a-f]{40}"')
+          if [ "$revs" -ne 1 ] || [ "$pinned" -ne "$crates" ]; then
+            echo "::error::the franshub-* dependencies must all use the franshub-platform repository at one full commit SHA"
+            grep -E '^franshub-' Cargo.toml
+            exit 1
+          fi
+      - if: matrix.lint
         run: cargo fmt --all -- --check
       - if: matrix.lint
         run: cargo clippy --workspace --all-targets --locked -- -D warnings

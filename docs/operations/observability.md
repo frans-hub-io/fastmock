@@ -167,6 +167,7 @@ Present only with `FASTMOCK_MAIL_ENABLED=true` ([Mail](../guide/mail.md)).
 | `fastmock_mcp_tool_calls_total` | counter | `tool`, `outcome` (`ok`, `invalid`, `denied`, `rejected`, `error`, `unknown_tool`) | Tool calls on the [MCP endpoint](../guide/mcp.md); `tool` is one of the fixed tool names, or `unknown` for refused names. |
 | `fastmock_mcp_tool_duration_seconds` | histogram | `tool` | MCP tool call duration. |
 | `fastmock_build_info` | gauge | `version` | Always 1; the version of the binary. |
+| `process_cpu_seconds_total`, `process_resident_memory_bytes`, `process_virtual_memory_bytes`, `process_open_fds`, `process_start_time_seconds` | counter, gauges | | The standard process metrics of the server, on Linux. |
 
 ### Operator
 

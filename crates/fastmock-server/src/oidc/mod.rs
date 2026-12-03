@@ -1,7 +1,8 @@
 //! OIDC sign-in for the UI (authorization code flow with PKCE, backend for frontend) and OIDC bearer
 //! JWTs for the admin API.
 
-pub mod jwt;
+/// JWT validation from the platform crate `franshub-oidc`.
+pub use franshub_oidc::jwt;
 pub mod routes;
 pub mod session;
 pub mod settings;
@@ -12,12 +13,12 @@ use std::time::{Duration, Instant};
 
 use anyhow::{Context, bail};
 use axum::http::{HeaderMap, header};
-use base64::Engine as _;
-use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use reqwest::Url;
 use serde_json::{Map, Value};
-use sha2::{Digest, Sha256};
 
+/// User identity from an ID token, userinfo or an API bearer token.
+pub use franshub_oidc::Identity;
+pub use franshub_oidc::{claim, cookie_value, groups_of, pkce_challenge};
 pub use settings::OidcSettings;
 
 use crate::access::PrincipalKind;
@@ -82,13 +83,6 @@ pub struct Oidc {
     limiter: Mutex<Bucket>,
 }
 
-/// User identity from an ID token, userinfo or an API bearer token.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct Identity {
-    pub name: String,
-    pub groups: Vec<String>,
-}
-
 fn load_ca(path: &std::path::Path) -> anyhow::Result<Vec<reqwest::Certificate>> {
     let pem = std::fs::read(path)
         .map_err(|e| anyhow::anyhow!("reading FASTMOCK_OIDC_CA_FILE {}: {e}", path.display()))?;
@@ -138,52 +132,10 @@ async fn read_limited(mut resp: reqwest::Response) -> anyhow::Result<Vec<u8>> {
     Ok(out)
 }
 
-/// A value of `claims` by name, or by a dotted path into nested objects when no claim has that
-/// exact name (so namespaced claims such as `https://example.com/groups` work too).
-pub fn claim<'a>(claims: &'a Map<String, Value>, name: &str) -> Option<&'a Value> {
-    if let Some(v) = claims.get(name) {
-        return Some(v);
-    }
-    let mut parts = name.split('.');
-    let mut cur = claims.get(parts.next()?)?;
-    for p in parts {
-        cur = cur.as_object()?.get(p)?;
-    }
-    Some(cur)
-}
-
 fn clean_name(s: &str) -> Option<String> {
     let s = s.trim();
     (!s.is_empty() && s.len() <= session::MAX_NAME_BYTES && !s.chars().any(char::is_control))
         .then(|| s.to_string())
-}
-
-/// Group names from a claim value: an array of strings or a single string.
-pub fn groups_of(v: &Value) -> Vec<String> {
-    let raw: Vec<&str> = match v {
-        Value::Array(a) => a.iter().filter_map(Value::as_str).collect(),
-        Value::String(s) => vec![s.as_str()],
-        _ => vec![],
-    };
-    let mut out: Vec<String> = Vec::new();
-    for g in raw.into_iter().filter_map(clean_name) {
-        if !out.contains(&g) {
-            out.push(g);
-        }
-    }
-    if out.len() > session::MAX_GROUPS {
-        tracing::warn!(
-            groups = out.len(),
-            kept = session::MAX_GROUPS,
-            "the groups claim has too many entries; the rest are ignored"
-        );
-        out.truncate(session::MAX_GROUPS);
-    }
-    out
-}
-
-pub fn pkce_challenge(verifier: &str) -> String {
-    URL_SAFE_NO_PAD.encode(Sha256::digest(verifier.as_bytes()))
 }
 
 fn form_encode(s: &str) -> String {
@@ -493,6 +445,7 @@ impl Oidc {
             check_azp: id_token,
             require_iat: id_token,
             now,
+            algs: &jwt::ALL_ALGS,
         };
         let now = chrono::Utc::now().timestamp();
         match jwt::verify(token, &self.keys(), &expect(now)) {
@@ -721,17 +674,6 @@ pub fn user_principal(auth: &Authenticator, id: Identity) -> Result<Principal, I
         }
         None => Err(id),
     }
-}
-
-pub fn cookie_value<'h>(headers: &'h HeaderMap, name: &str) -> Option<&'h str> {
-    headers
-        .get_all(header::COOKIE)
-        .iter()
-        .filter_map(|v| v.to_str().ok())
-        .flat_map(|v| v.split(';'))
-        .filter_map(|kv| kv.trim().split_once('='))
-        .find(|(k, _)| *k == name)
-        .map(|(_, v)| v.trim())
 }
 
 const STRIPPED_COOKIES: &[&str] = &[

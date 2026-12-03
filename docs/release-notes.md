@@ -1,5 +1,28 @@
 # Release notes
 
+## Unreleased
+
+### Changed
+
+- **Shared platform crates.** Managed token lookups, OIDC token validation, redaction of secrets, the TLS
+  configuration of the listeners, security headers and the telemetry set-up now come from the shared
+  [FransHub platform](https://github.com/frans-hub-io/franshub-platform) crates, which FastProof uses too.
+  Configuration, access files, permissions, token formats, the admin API, the UI and the database schema are
+  unchanged.
+- `/metrics` also exports the standard process metrics on Linux (`process_cpu_seconds_total`,
+  `process_resident_memory_bytes`, `process_virtual_memory_bytes`, `process_open_fds`,
+  `process_start_time_seconds`).
+- Admin API and UI responses also carry `Cross-Origin-Opener-Policy: same-origin`.
+
+### Upgrading
+
+- Nothing to change and no database migration. Existing environment variables, access files, static tokens,
+  managed `fm_` tokens, OIDC sessions in Valkey and audit events keep working; a test starts this version on a
+  database created by 0.1.0-dev15 and signs in with the tokens and the session stored there.
+- Building from source: Cargo fetches the platform crates from GitHub at the commit pinned in `Cargo.toml`, as it
+  fetches other dependencies. Offline builds need them vendored as well (`cargo vendor`). Plugin crates that
+  depend on `fastmock-server` through Git keep working.
+
 ## 0.1.0-dev15
 
 Published as `franshub/fastmock:0.1.0-dev15` and `franshub/fastmock-operator:0.1.0-dev15` for `linux/amd64` and

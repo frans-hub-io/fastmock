@@ -17,21 +17,27 @@ struct Assets;
 
 const NOT_BUILT: &str = "<!doctype html><html lang=\"en\"><head><meta charset=\"utf-8\"><title>FastMock</title></head><body><h1>FastMock UI is not available</h1><p>This binary was built without the web UI. Build it with <code>npm ci &amp;&amp; npm run build</code> in <code>ui/</code> before <code>cargo build</code>, or use the admin API at <code>/__admin</code> and its description at <code>/openapi.json</code>.</p></body></html>";
 
-const IMMUTABLE: &str = "public, max-age=31536000, immutable";
-const NO_CACHE: &str = "no-cache";
+pub use franshub_http::content_type;
+use franshub_http::{Csp, IMMUTABLE, NO_CACHE};
 
 const NONCE_PLACEHOLDER: &str = "__FASTMOCK_STYLE_NONCE__";
 
+/// The UI's Content-Security-Policy: the platform's strict policy (scripts, styles, fonts and
+/// manifest from the admin origin only), remote images for mail views, `connect-src` with the
+/// given sources, and the style nonce of the page.
 pub fn csp(connect_src: &str, style_nonce: Option<&str>) -> String {
-    let style = match style_nonce {
-        Some(n) => format!("'self' 'nonce-{n}'"),
-        None => "'self'".to_string(),
-    };
-    format!(
-        "default-src 'none'; script-src 'self'; style-src {style}; img-src 'self' data: https:; font-src 'self' data:; \
-         connect-src {connect_src}; manifest-src 'self'; \
-         base-uri 'none'; form-action 'self'; frame-ancestors 'none'; object-src 'none'"
-    )
+    let mut c = Csp::strict();
+    for (directive, source) in std::iter::once(("img-src", "https:"))
+        .chain(connect_src.split_whitespace().map(|s| ("connect-src", s)))
+    {
+        if let Ok(next) = c.clone().allow(directive, source) {
+            c = next;
+        }
+    }
+    if let Some(n) = style_nonce {
+        c = c.with_style_nonce(n);
+    }
+    c.build()
 }
 
 fn request_host(headers: &HeaderMap) -> Option<String> {
@@ -63,26 +69,6 @@ fn new_nonce() -> String {
     use base64::Engine as _;
     let bytes: [u8; 18] = rand::random();
     base64::engine::general_purpose::STANDARD.encode(bytes)
-}
-
-pub fn content_type(path: &str) -> &'static str {
-    let ext = path.rsplit_once('.').map(|(_, e)| e.to_ascii_lowercase());
-    match ext.as_deref() {
-        Some("html") => "text/html; charset=utf-8",
-        Some("js" | "mjs") => "text/javascript; charset=utf-8",
-        Some("css") => "text/css; charset=utf-8",
-        Some("json" | "map") => "application/json",
-        Some("webmanifest") => "application/manifest+json",
-        Some("svg") => "image/svg+xml",
-        Some("png") => "image/png",
-        Some("ico") => "image/x-icon",
-        Some("woff2") => "font/woff2",
-        Some("woff") => "font/woff",
-        Some("ttf") => "font/ttf",
-        Some("txt") => "text/plain; charset=utf-8",
-        Some("wasm") => "application/wasm",
-        _ => "application/octet-stream",
-    }
 }
 
 pub fn cache_control(path: &str) -> &'static str {
@@ -364,6 +350,14 @@ mod tests {
         assert!(p.contains("connect-src 'self' http://mock.example.com:8080;"));
         assert!(!p.contains('*'));
         assert!(p.contains("frame-ancestors 'none'"));
+    }
+
+    #[test]
+    fn csp_is_the_policy_of_earlier_versions() {
+        assert_eq!(
+            csp("'self' http://mock.example.com:8080", Some("bm9uY2U=")),
+            "default-src 'none'; script-src 'self'; style-src 'self' 'nonce-bm9uY2U='; img-src 'self' data: https:; font-src 'self' data:; connect-src 'self' http://mock.example.com:8080; manifest-src 'self'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'; object-src 'none'"
+        );
     }
 
     #[test]

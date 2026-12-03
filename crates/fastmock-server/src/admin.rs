@@ -2914,23 +2914,17 @@ pub async fn json_errors(req: axum::extract::Request, next: middleware::Next) ->
     out
 }
 
+/// The platform's security headers (`nosniff`, `DENY` framing, `no-referrer`, a same-origin opener
+/// policy and `default-src 'none'; frame-ancestors 'none'` unless the handler set its own CSP), plus
+/// `Cache-Control: no-store` for responses that set no caching.
 async fn security_headers(req: axum::extract::Request, next: middleware::Next) -> Response {
-    let mut resp = next.run(req).await;
+    static HEADERS: std::sync::LazyLock<std::sync::Arc<franshub_http::SecurityHeaders>> =
+        std::sync::LazyLock::new(|| std::sync::Arc::new(franshub_http::SecurityHeaders::default()));
+    let mut resp =
+        franshub_http::security_headers(axum::extract::State(HEADERS.clone()), req, next).await;
     let h = resp.headers_mut();
     if !h.contains_key(header::CACHE_CONTROL) {
         h.insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
-    }
-    h.insert(
-        "x-content-type-options",
-        HeaderValue::from_static("nosniff"),
-    );
-    h.insert("x-frame-options", HeaderValue::from_static("DENY"));
-    h.insert("referrer-policy", HeaderValue::from_static("no-referrer"));
-    if !h.contains_key(header::CONTENT_SECURITY_POLICY) {
-        h.insert(
-            header::CONTENT_SECURITY_POLICY,
-            HeaderValue::from_static("default-src 'none'; frame-ancestors 'none'"),
-        );
     }
     resp
 }
@@ -3022,8 +3016,10 @@ pub fn router(app: AppState, plugin_admin: Vec<(String, Router)>) -> Router {
 async fn metrics_handler(
     Extension(handle): Extension<metrics_exporter_prometheus::PrometheusHandle>,
 ) -> impl IntoResponse {
-    (
-        [(header::CONTENT_TYPE, "text/plain; version=0.0.4")],
-        handle.render(),
-    )
+    let mut body = handle.render();
+    if !body.is_empty() && !body.ends_with('\n') {
+        body.push('\n');
+    }
+    body.push_str(&franshub_observe::process::render());
+    ([(header::CONTENT_TYPE, "text/plain; version=0.0.4")], body)
 }
