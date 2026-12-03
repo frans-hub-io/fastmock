@@ -480,7 +480,16 @@ public final class FastMock {
 
     public record RecordedRequest(long id, String at, String source, String method, String path, String query,
                                   Map<String, String> headers, String body, int status, String responseBody,
-                                  String stubId, String correlation, boolean matched, long durationMs, String traceId) {
+                                  String stubId, String correlation, boolean matched, long durationMs, String traceId,
+                                  JsonNode fault) {
+        /** The record as it was before {@code fault} existed; {@code fault} is null. */
+        public RecordedRequest(long id, String at, String source, String method, String path, String query,
+                               Map<String, String> headers, String body, int status, String responseBody,
+                               String stubId, String correlation, boolean matched, long durationMs, String traceId) {
+            this(id, at, source, method, path, query, headers, body, status, responseBody, stubId, correlation,
+                    matched, durationMs, traceId, null);
+        }
+
         public JsonNode json() {
             try {
                 return JSON.readTree(body);

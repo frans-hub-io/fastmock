@@ -1244,6 +1244,9 @@ pub struct RequestsQuery {
     method: Option<String>,
     path_prefix: Option<String>,
     correlation: Option<String>,
+    /// Only entries of this W3C trace id: 32 hexadecimal characters in any case, or a whole `traceparent`
+    /// value. Exact match on an indexed column.
+    trace_id: Option<String>,
     body_contains: Option<String>,
     matched: Option<bool>,
     stub_id: Option<Uuid>,
@@ -1263,6 +1266,7 @@ impl From<RequestsQuery> for JournalFilter {
             method: q.method,
             path_prefix: q.path_prefix,
             correlation: q.correlation,
+            trace_id: q.trace_id,
             body_contains: q.body_contains,
             matched: q.matched,
             stub_id: q.stub_id,
@@ -1281,8 +1285,20 @@ pub struct RequestList {
     pub limit: i64,
 }
 
+/// Chaos rules are global configuration (`chaos:read`, never granted inside a space): a caller who
+/// may not read them sees that a chaos rule injected a fault, but not which one.
+pub fn hide_chaos_rules(p: &Principal, entries: &mut [fastmock_core::JournalEntry]) {
+    if p.permissions.global_has(Permission::ChaosRead) {
+        return;
+    }
+    for f in entries.iter_mut().filter_map(|e| e.fault.as_mut()) {
+        f.rule = None;
+    }
+}
+
 pub async fn journal_page(
     app: &AppState,
+    p: &Principal,
     mut f: JournalFilter,
     offset: Option<i64>,
 ) -> ApiResult<Json<RequestList>> {
@@ -1292,7 +1308,8 @@ pub async fn journal_page(
     }
     let limit = f.limit.unwrap_or(100).clamp(1, 10_000);
     f.limit = Some(limit);
-    let requests = app.stores.journal.query_page(&f, offset).await?;
+    let mut requests = app.stores.journal.query_page(&f, offset).await?;
+    hide_chaos_rules(p, &mut requests);
     let total = app.stores.journal.count(&f).await?;
     Ok(Json(RequestList {
         requests,
@@ -1322,8 +1339,9 @@ pub async fn list_requests(
     let offset = q.offset;
     let sel = spaces::select(&app, &p, Permission::JournalRead, q.space.take().as_deref())?;
     let mut f: JournalFilter = q.into();
+    f.normalize().map_err(bad)?;
     f.spaces = sel;
-    journal_page(&app, f, offset).await
+    journal_page(&app, &p, f, offset).await
 }
 
 #[derive(Serialize, utoipa::ToSchema)]
@@ -1349,6 +1367,7 @@ pub async fn count_requests(
 ) -> ApiResult<Json<CountResult>> {
     let sel = spaces::select(&app, &p, Permission::JournalRead, q.space.take().as_deref())?;
     let mut f: JournalFilter = q.into();
+    f.normalize().map_err(bad)?;
     f.spaces = sel;
     count_bounded(&app, f).await
 }
@@ -1383,6 +1402,7 @@ pub async fn count_requests_post(
     Query(q): Query<SpaceQuery>,
     Json(mut f): Json<JournalFilter>,
 ) -> ApiResult<Json<CountResult>> {
+    f.normalize().map_err(bad)?;
     f.spaces = spaces::select(&app, &p, Permission::JournalRead, q.space.as_deref())?;
     count_bounded(&app, f).await
 }

@@ -2,13 +2,22 @@
 
 ## Unreleased
 
+### New
+
+- **Journal by trace id.** `traceId` filters the request journal by W3C trace id (or a whole `traceparent`
+  value) through an index, in the admin API, the MCP tool `find_requests` and the Java client. See
+  [Find a trace](guide/verification.md#find-a-trace).
+- **Injected faults in the journal.** Entries carry `fault` when FastMock delayed or broke the response on purpose
+  (stub delays and faults, chunked dribble, global delays, chaos rules). The journal UI shows it. See
+  [Injected faults](guide/verification.md#injected-faults).
+
 ### Changed
 
 - **Shared platform crates.** Managed token lookups, OIDC token validation, redaction of secrets, the TLS
   configuration of the listeners, security headers and the telemetry set-up now come from the shared
   [FransHub platform](https://github.com/frans-hub-io/franshub-platform) crates, which FastProof uses too.
-  Configuration, access files, permissions, token formats, the admin API, the UI and the database schema are
-  unchanged.
+  The move changes no configuration, access files, permissions, token formats, admin API, UI or database
+  schema.
 - `/metrics` also exports the standard process metrics on Linux (`process_cpu_seconds_total`,
   `process_resident_memory_bytes`, `process_virtual_memory_bytes`, `process_open_fds`,
   `process_start_time_seconds`).
@@ -16,12 +25,18 @@
 
 ### Upgrading
 
-- Nothing to change and no database migration. Existing environment variables, access files, static tokens,
+- Two PostgreSQL migrations run: a nullable `fault` column on `fm_journal` and an index on `trace_id` built with
+  `CREATE INDEX CONCURRENTLY`, so replicas keep writing while it builds. Older replicas keep working during a rolling
+  update; they do not record `fault`.
+- The Java client's `RecordedRequest` record has a new last component, `fault`; the previous constructor still
+  works (with no fault).
+- Nothing else to change. Existing environment variables, access files, static tokens,
   managed `fm_` tokens, OIDC sessions in Valkey and audit events keep working; a test starts this version on a
   database created by 0.1.0-dev15 and signs in with the tokens and the session stored there.
 - Building from source: Cargo fetches the platform crates from GitHub at the commit pinned in `Cargo.toml`, as it
   fetches other dependencies. Offline builds need them vendored as well (`cargo vendor`). Plugin crates that
-  depend on `fastmock-server` through Git keep working.
+  depend on `fastmock-server` through Git keep working; plugins that called the removed internal JWT or redaction
+  helpers directly now use the platform's (`franshub_oidc`, `franshub_redact`).
 
 ## 0.1.0-dev15
 

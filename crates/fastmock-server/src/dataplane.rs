@@ -9,7 +9,10 @@ use axum::response::{IntoResponse, Response};
 use bytes::Bytes;
 use chrono::Utc;
 use fastmock_core::plugin::{SPACE, TRACEPARENT};
-use fastmock_core::{CapturedRequest, Correlation, Fault, JournalEntry};
+use fastmock_core::{
+    CapturedRequest, Correlation, Fault, FaultOrigin, InjectedFault, InjectedFaultKind,
+    JournalEntry,
+};
 use futures::{StreamExt, stream};
 use serde_json::json;
 use tracing::Instrument;
@@ -183,6 +186,7 @@ pub async fn data_plane_middleware(
     };
     let space = app.engine.owner(req.uri().path(), host.as_deref(), port);
     let mut chaos_rule = None;
+    let mut chaos_fault = None;
     let mut resp = match chaos {
         crate::extras::ChaosOutcome::Respond(r, id) => {
             chaos_rule = Some(id);
@@ -190,6 +194,12 @@ pub async fn data_plane_middleware(
         }
         crate::extras::ChaosOutcome::Delay(d, id) => {
             chaos_rule = Some(id);
+            if !d.is_zero() {
+                chaos_fault = Some(InjectedFault {
+                    rule: chaos_rule.clone(),
+                    ..InjectedFault::delay(d.as_millis() as u64, FaultOrigin::Chaos)
+                });
+            }
             tokio::time::sleep(d).await;
             SPACE
                 .scope(
@@ -223,6 +233,10 @@ pub async fn data_plane_middleware(
     if let Some(s) = &stub {
         span.record("fastmock.stub_id", s.id.to_string().as_str());
     }
+    let injected = InjectedFault::merge(
+        chaos_fault,
+        resp.extensions().get::<InjectedFault>().cloned(),
+    );
     let matched = resp.extensions().get::<Unmatched>().is_none();
     let correlation = resp.extensions().get::<Correlation>().map(|c| c.0.clone());
     let reset = resp.extensions().get::<ResetMarker>().is_some()
@@ -301,6 +315,7 @@ pub async fn data_plane_middleware(
             duration_ms: 0,
             trace_id: Some(ids.trace_id),
             grpc: None,
+            fault: injected,
         };
         tokio::spawn(finish_grpc_journal(app.clone(), log, entry, start));
         return resp;
@@ -344,6 +359,7 @@ pub async fn data_plane_middleware(
             duration_ms: elapsed.as_millis() as u64,
             trace_id: Some(ids.trace_id),
             grpc: None,
+            fault: injected,
         };
         slot.send(entry);
     }
@@ -359,7 +375,9 @@ async fn finish_grpc_journal(
     start: Instant,
 ) {
     log.0.finished().await;
-    let (body, response_body, info) = log.0.with(|r| (r.body(), r.response_body(), r.info()));
+    let (body, response_body, info, injected) = log
+        .0
+        .with(|r| (r.body(), r.response_body(), r.info(), r.injected.clone()));
     let r = &app.redactor;
     entry.body = r.body(
         body.as_bytes(),
@@ -372,6 +390,7 @@ async fn finish_grpc_journal(
         app.cfg.journal_max_body,
     );
     entry.grpc = Some(info);
+    entry.fault = InjectedFault::merge(entry.fault.take(), injected);
     entry.duration_ms = start.elapsed().as_millis() as u64;
     match app.journal_tx.clone().try_reserve_owned() {
         Ok(slot) => {
@@ -605,6 +624,7 @@ pub async fn stub_response(app: &AppState, r: fastmock_core::EngineResponse) -> 
     if !delay.is_zero() {
         tokio::time::sleep(delay).await;
     }
+    let injected = config_fault(&r, delay, app.cfg.max_delay);
     if r.callbacks > 0 {
         metrics::counter!("fastmock_callbacks_scheduled_total", "source" => "stubs")
             .increment(r.callbacks as u64);
@@ -671,10 +691,47 @@ pub async fn stub_response(app: &AppState, r: fastmock_core::EngineResponse) -> 
         metrics::counter!("fastmock_faults_total", "fault" => format!("{f:?}")).increment(1);
     }
     resp.extensions_mut().insert(hit);
+    if let Some(f) = injected {
+        resp.extensions_mut().insert(f);
+    }
     if let Some(c) = r.correlation {
         resp.extensions_mut().insert(Correlation(c));
     }
     resp
+}
+
+/// A configured delay as an injected fault; `None` when there was no delay.
+pub fn delay_fault(delay: Duration) -> Option<InjectedFault> {
+    (!delay.is_zero()).then(|| InjectedFault::delay(delay.as_millis() as u64, FaultOrigin::Config))
+}
+
+/// The fault a stub's response injects on purpose: its fault kind, the chunked dribble or a delay.
+/// A delay that comes before a fault or a dribble is kept in `ms` for a fault and dropped for a dribble.
+pub fn config_fault(
+    r: &fastmock_core::EngineResponse,
+    delay: Duration,
+    max_delay: Duration,
+) -> Option<InjectedFault> {
+    let delay_ms = delay.as_millis() as u64;
+    let mut f = if let Some(f) = r.fault {
+        InjectedFault::new(InjectedFaultKind::of_fault(f), FaultOrigin::Config)
+    } else if let Some(d) = &r.chunked_dribble_delay {
+        InjectedFault {
+            ms: Some(
+                Duration::from_millis(d.total_duration_ms)
+                    .min(max_delay)
+                    .as_millis() as u64,
+            ),
+            chunks: Some(d.number_of_chunks),
+            ..InjectedFault::new(InjectedFaultKind::Dribble, FaultOrigin::Config)
+        }
+    } else {
+        return (delay_ms > 0).then(|| InjectedFault::delay(delay_ms, FaultOrigin::Config));
+    };
+    if f.kind != InjectedFaultKind::Dribble && delay_ms > 0 {
+        f.ms = Some(delay_ms);
+    }
+    Some(f)
 }
 
 pub async fn stub_handler(State(app): State<AppState>, req: Request) -> Response {
@@ -735,6 +792,9 @@ pub async fn stub_handler(State(app): State<AppState>, req: Request) -> Response
                 name: r.stub_name.clone(),
                 space: r.space.clone(),
             });
+            if let Some(f) = delay_fault(delay) {
+                resp.extensions_mut().insert(f);
+            }
             if let Some(c) = r.correlation {
                 resp.extensions_mut().insert(Correlation(c));
             }
@@ -779,6 +839,9 @@ pub async fn stub_handler(State(app): State<AppState>, req: Request) -> Response
                 name: r.stub_name.clone(),
                 space: r.space.clone(),
             });
+            if let Some(f) = delay_fault(delay) {
+                resp.extensions_mut().insert(f);
+            }
             resp
         }
         Ok(Some(r)) => stub_response(&app, r).await,

@@ -1122,6 +1122,120 @@ pub struct JournalEntry {
     /// `responseBody` the response message (a JSON array for server-streaming and bidirectional calls).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub grpc: Option<GrpcCallInfo>,
+    /// The fault or delay FastMock injected on purpose into this response; absent when nothing was
+    /// injected. A stub that simply answers with a 5xx status is not a fault.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub fault: Option<InjectedFault>,
+}
+
+/// What kind of failure or slowdown was injected.
+#[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq, utoipa::ToSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum InjectedFaultKind {
+    /// The response was held back for `ms` milliseconds (fixed or random delay).
+    Delay,
+    /// The body was sent in chunks spread over `ms` milliseconds.
+    Dribble,
+    /// A chaos rule answered with the error status in `status`.
+    ErrorStatus,
+    ConnectionReset,
+    EmptyResponse,
+    MalformedJson,
+    RandomDataThenClose,
+    MalformedResponseChunk,
+}
+
+impl InjectedFaultKind {
+    pub fn of_fault(f: Fault) -> Self {
+        match f {
+            Fault::EmptyResponse => Self::EmptyResponse,
+            Fault::MalformedJson => Self::MalformedJson,
+            Fault::ConnectionReset => Self::ConnectionReset,
+            Fault::RandomDataThenClose => Self::RandomDataThenClose,
+            Fault::MalformedResponseChunk => Self::MalformedResponseChunk,
+        }
+    }
+}
+
+/// Where an injected fault comes from.
+#[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq, utoipa::ToSchema)]
+#[serde(rename_all = "lowercase")]
+pub enum FaultOrigin {
+    /// The matched stub or the global settings.
+    Config,
+    /// A chaos rule (`rule` names it).
+    Chaos,
+}
+
+/// A fault or delay FastMock injected into one response.
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, utoipa::ToSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct InjectedFault {
+    pub kind: InjectedFaultKind,
+    pub origin: FaultOrigin,
+    /// Chaos rule id when `origin` is `chaos`; left out for callers without `chaos:read` granted
+    /// globally.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rule: Option<String>,
+    /// Milliseconds the response was delayed (also set for a fault that came after a delay), or the
+    /// total duration of a `dribble`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ms: Option<u64>,
+    /// The status of an `error_status` fault.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub status: Option<u16>,
+    /// Number of chunks of a `dribble`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub chunks: Option<u32>,
+}
+
+impl InjectedFault {
+    pub fn new(kind: InjectedFaultKind, origin: FaultOrigin) -> Self {
+        Self {
+            kind,
+            origin,
+            rule: None,
+            ms: None,
+            status: None,
+            chunks: None,
+        }
+    }
+
+    pub fn delay(ms: u64, origin: FaultOrigin) -> Self {
+        Self {
+            ms: Some(ms),
+            ..Self::new(InjectedFaultKind::Delay, origin)
+        }
+    }
+
+    /// Combines the fault of an earlier stage with the one of a later stage: a real fault wins over a
+    /// plain delay, and two delays add up.
+    pub fn merge(first: Option<Self>, second: Option<Self>) -> Option<Self> {
+        match (first, second) {
+            (None, x) | (x, None) => x,
+            (Some(a), Some(b)) => {
+                let delay_of = |x: &Self| {
+                    if x.kind == InjectedFaultKind::Delay {
+                        x.ms.unwrap_or(0)
+                    } else {
+                        0
+                    }
+                };
+                let (keep, extra) = match (a.kind, b.kind) {
+                    (InjectedFaultKind::Delay, _) => (b.clone(), delay_of(&a)),
+                    (_, InjectedFaultKind::Delay) => (a.clone(), delay_of(&b)),
+                    _ => (b.clone(), 0),
+                };
+                let ms = match keep.kind {
+                    InjectedFaultKind::Delay => Some(delay_of(&a).saturating_add(delay_of(&b))),
+                    InjectedFaultKind::Dribble => keep.ms,
+                    _ if extra > 0 => Some(keep.ms.unwrap_or(0).saturating_add(extra)),
+                    _ => keep.ms,
+                };
+                Some(Self { ms, ..keep })
+            }
+        }
+    }
 }
 
 /// The gRPC part of a journal entry.
@@ -1190,6 +1304,10 @@ pub struct JournalFilter {
     pub path_prefix: Option<String>,
     #[serde(default)]
     pub correlation: Option<String>,
+    /// W3C trace id (32 hex characters, any case) or a whole `traceparent` value; use
+    /// [`normalize_trace_id`] to validate it.
+    #[serde(default)]
+    pub trace_id: Option<String>,
     #[serde(default)]
     pub body_contains: Option<String>,
     #[serde(default)]
@@ -1205,7 +1323,34 @@ pub struct JournalFilter {
     pub spaces: SpaceFilter,
 }
 
+/// The lowercase 32-hex trace id of a bare trace id or a `traceparent` value; `None` when it is
+/// neither (or all zeros).
+pub fn normalize_trace_id(v: &str) -> Option<String> {
+    let v = v.trim().to_ascii_lowercase();
+    let id = match v.split('-').collect::<Vec<_>>().as_slice() {
+        [id] => *id,
+        [ver, id, span, flags, ..] if ver.len() == 2 && span.len() == 16 && flags.len() == 2 => *id,
+        _ => return None,
+    };
+    (id.len() == 32
+        && id
+            .bytes()
+            .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+        && id.bytes().any(|b| b != b'0'))
+    .then(|| id.to_string())
+}
+
 impl JournalFilter {
+    /// Validates `trace_id` and rewrites it to the plain lowercase form.
+    pub fn normalize(&mut self) -> Result<(), String> {
+        if let Some(t) = &self.trace_id {
+            self.trace_id = Some(normalize_trace_id(t).ok_or_else(|| {
+                "traceId must be 32 hexadecimal characters or a traceparent value".to_string()
+            })?);
+        }
+        Ok(())
+    }
+
     pub fn accepts(&self, e: &JournalEntry) -> bool {
         self.source.as_ref().is_none_or(|s| *s == e.source)
             && self
@@ -1220,6 +1365,10 @@ impl JournalFilter {
                 .correlation
                 .as_ref()
                 .is_none_or(|c| e.correlation.as_deref() == Some(c.as_str()))
+            && self.trace_id.as_ref().is_none_or(|t| {
+                let want = normalize_trace_id(t);
+                want.is_some() && e.trace_id.as_deref() == want.as_deref()
+            })
             && self
                 .body_contains
                 .as_ref()
@@ -1369,4 +1518,88 @@ pub struct AuditEvent {
     pub space: Option<String>,
     pub action: String,
     pub detail: Value,
+}
+
+#[cfg(test)]
+mod journal_trace_tests {
+    use super::*;
+
+    const T: &str = "0af7651916cd43dd8448eb211c80319c";
+
+    #[test]
+    fn trace_ids_are_normalised() {
+        assert_eq!(normalize_trace_id(T).as_deref(), Some(T));
+        assert_eq!(
+            normalize_trace_id(&format!(" {} ", T.to_uppercase())).as_deref(),
+            Some(T)
+        );
+        let tp = format!("00-{}-B7AD6B7169203331-01", T.to_uppercase());
+        assert_eq!(normalize_trace_id(&tp).as_deref(), Some(T));
+        for bad in [
+            "",
+            "abc",
+            &"0".repeat(32),
+            &"g".repeat(32),
+            &format!("{T}0"),
+            &format!("00-{T}-short-01"),
+            &format!("00-{T}"),
+        ] {
+            assert_eq!(normalize_trace_id(bad), None, "{bad}");
+        }
+    }
+
+    #[test]
+    fn filter_normalize_rewrites_or_refuses() {
+        let mut f = JournalFilter {
+            trace_id: Some(format!("00-{T}-b7ad6b7169203331-01")),
+            ..Default::default()
+        };
+        f.normalize().unwrap();
+        assert_eq!(f.trace_id.as_deref(), Some(T));
+        let mut bad = JournalFilter {
+            trace_id: Some("nope".into()),
+            ..Default::default()
+        };
+        assert!(bad.normalize().unwrap_err().contains("traceId"));
+        assert!(JournalFilter::default().normalize().is_ok());
+    }
+
+    #[test]
+    fn faults_merge_delay_with_fault() {
+        let d = |ms| InjectedFault::delay(ms, FaultOrigin::Chaos);
+        let reset = InjectedFault::new(InjectedFaultKind::ConnectionReset, FaultOrigin::Config);
+        assert_eq!(InjectedFault::merge(None, None), None);
+        assert_eq!(InjectedFault::merge(Some(d(5)), None), Some(d(5)));
+        assert_eq!(
+            InjectedFault::merge(Some(d(5)), Some(d(7))).unwrap().ms,
+            Some(12)
+        );
+        let m = InjectedFault::merge(Some(d(300)), Some(reset.clone())).unwrap();
+        assert_eq!(m.kind, InjectedFaultKind::ConnectionReset);
+        assert_eq!(m.ms, Some(300));
+        let m = InjectedFault::merge(Some(reset), Some(d(20))).unwrap();
+        assert_eq!(m.kind, InjectedFaultKind::ConnectionReset);
+        assert_eq!(m.ms, Some(20));
+    }
+
+    #[test]
+    fn fault_json_shape() {
+        let f = InjectedFault {
+            rule: Some("r1".into()),
+            status: Some(503),
+            ..InjectedFault::new(InjectedFaultKind::ErrorStatus, FaultOrigin::Chaos)
+        };
+        assert_eq!(
+            serde_json::to_value(&f).unwrap(),
+            serde_json::json!({"kind": "error_status", "origin": "chaos", "rule": "r1", "status": 503})
+        );
+        let back: InjectedFault = serde_json::from_value(
+            serde_json::json!({"kind": "dribble", "origin": "config", "ms": 900, "chunks": 4}),
+        )
+        .unwrap();
+        assert_eq!(
+            (back.kind, back.ms, back.chunks),
+            (InjectedFaultKind::Dribble, Some(900), Some(4))
+        );
+    }
 }

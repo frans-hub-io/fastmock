@@ -8,7 +8,7 @@ use axum::response::{IntoResponse, Response};
 use bytes::Bytes;
 use chrono::Utc;
 use fastmock_core::engine::RenderedMessage;
-use fastmock_core::{ChaosRule, Fault, SseEvent};
+use fastmock_core::{ChaosRule, Fault, FaultOrigin, InjectedFault, InjectedFaultKind, SseEvent};
 use fastmock_kafka::{KafkaPublisher, KafkaSettings, SchemaRegistry, confluent_frame};
 use futures::stream;
 use serde_json::Value;
@@ -262,7 +262,16 @@ pub async fn chaos(app: &AppState, source: &str, method: &str, path: &str) -> Ch
         if let Some(d) = delay {
             tokio::time::sleep(d).await;
         }
-        let resp = match r.fault {
+        let mut injected = match (r.fault, r.status) {
+            (Some(f), _) => InjectedFault::new(InjectedFaultKind::of_fault(f), FaultOrigin::Chaos),
+            (None, status) => InjectedFault {
+                status: Some(status.unwrap_or(500)),
+                ..InjectedFault::new(InjectedFaultKind::ErrorStatus, FaultOrigin::Chaos)
+            },
+        };
+        injected.rule = Some(r.id.clone());
+        injected.ms = delay.map(|d| d.as_millis() as u64).filter(|ms| *ms > 0);
+        let mut resp = match r.fault {
             Some(Fault::ConnectionReset) => {
                 let body = Body::from_stream(stream::once(async {
                     Err::<Bytes, std::io::Error>(std::io::Error::other("chaos: connection reset"))
@@ -286,6 +295,7 @@ pub async fn chaos(app: &AppState, source: &str, method: &str, path: &str) -> Ch
             )
                 .into_response(),
         };
+        resp.extensions_mut().insert(injected);
         return ChaosOutcome::Respond(resp, r.id.clone());
     }
     ChaosOutcome::None

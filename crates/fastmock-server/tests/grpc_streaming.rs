@@ -481,6 +481,20 @@ async fn server_streaming_messages_status_trailers_and_faults() {
         .unwrap();
     assert_eq!(err["grpc"]["status"], 14);
     assert_eq!(err["grpc"]["message"], "tracking for E-1 is down");
+    assert!(
+        err.get("fault").is_none(),
+        "a scripted error status is not an injected fault"
+    );
+    assert!(ok.get("fault").is_none());
+    let reset = list
+        .iter()
+        .find(|e| e["body"] == r#"{"id":"RESET"}"#)
+        .expect("journal entry of the injected reset");
+    assert_eq!(
+        reset["fault"],
+        json!({"kind": "connection_reset", "origin": "config"}),
+        "{reset}"
+    );
     let metrics = prom().render();
     assert!(
         metrics.contains(

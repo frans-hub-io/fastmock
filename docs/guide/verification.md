@@ -56,6 +56,52 @@ curl -s -X POST http://localhost:9090/__admin/requests/find \
 Query parameters: `source` (`stubs` or a plugin name), `since` (RFC 3339), `limit` (entries returned, default 100;
 `total` counts all matches).
 
+## Find a trace
+
+Every entry stores the W3C trace id of its request: the one in the `traceparent` header, or a new one FastMock
+generated (it is also returned in the response header `x-fastmock-trace-id`). `traceId` returns the entries of one
+trace, exactly and through an index, so it stays fast on a large journal:
+
+```sh
+curl -s "http://localhost:9090/__admin/requests?traceId=4bf92f3577b34da6a3ce929d0e0e4736" \
+  -H "Authorization: Bearer $FASTMOCK_TOKEN"
+```
+
+The value is 32 hexadecimal characters in any case, or a whole `traceparent` header value
+(`00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01`). Anything else is refused with 400. `traceId` is a filter
+of `GET /__admin/requests`, `GET /__admin/requests/count`, `POST /__admin/requests/count` (in the JSON body), the
+MCP tool `find_requests` and the Java client (`RequestFilter.traceId(...)`), and combines with the other filters and
+with `limit` and `offset`. It does not apply to `POST /__admin/requests/find`, which matches a request pattern.
+
+A trace id only links the requests the caller sent with the same `traceparent`; FastMock does not follow it into
+other systems.
+
+## Injected faults
+
+When FastMock slows down or breaks a response on purpose, the journal entry says so in `fault`, so a failing test
+can be told apart from a real defect. The field is absent when nothing was injected. A stub that answers with a 500
+is the stub doing its job, not a fault.
+
+```json
+{"id": 88, "path": "/orders", "status": 200, "durationMs": 1503, "traceId": "4bf92f3577b34da6a3ce929d0e0e4736",
+ "fault": {"kind": "delay", "origin": "config", "ms": 1500}}
+```
+
+| Field | Meaning |
+|---|---|
+| `kind` | `delay`, `dribble` (body sent in chunks), `error_status` (a chaos rule's status), `connection_reset`, `empty_response`, `malformed_json`, `random_data_then_close`, `malformed_response_chunk` |
+| `origin` | `config` for the stub's `delay`, `fault` or `chunkedDribbleDelay` and the global settings' delays; `chaos` for a [chaos rule](proxy-and-chaos.md#chaos-rules) |
+| `rule` | the chaos rule id, when `origin` is `chaos`; only for callers that may read chaos rules (`chaos:read` granted globally), since chaos rules are global configuration |
+| `ms` | for `delay` the time the response was held back (capped by `FASTMOCK_MAX_DELAY`); for `dribble` the total duration; for a fault that came after a delay, that delay |
+| `status` | the status of an `error_status` |
+| `chunks` | the number of chunks of a `dribble` |
+
+A delay from a stub and one from a chaos rule add up in one `delay`. When a delay and a fault meet, the fault is
+the `kind` and the delay is `ms`. The field covers HTTP, SSE, WebSocket upgrade and gRPC calls that go through the
+stub engine; mail chaos has its own events (see [Mail](mail.md)) and is not part of the request journal. The
+journal UI shows a Fault column and an "Injected fault" row in the entry detail, and the MCP tools `find_requests`
+and `get_request` return the field.
+
 ## Verify a count
 
 `POST /__admin/verify` counts the journal entries matching `request` and compares the count with an expectation:

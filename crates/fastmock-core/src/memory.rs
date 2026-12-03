@@ -114,8 +114,71 @@ impl StubStore for MemoryStubs {
     }
 }
 
+#[derive(Default)]
+struct JournalRing {
+    entries: std::collections::VecDeque<JournalEntry>,
+    by_trace: std::collections::HashMap<String, std::collections::VecDeque<i64>>,
+}
+
+impl JournalRing {
+    fn index(&mut self, e: &JournalEntry) {
+        if let Some(t) = &e.trace_id {
+            self.by_trace.entry(t.clone()).or_default().push_back(e.id);
+        }
+    }
+
+    fn unindex_oldest(&mut self, e: &JournalEntry) {
+        if let Some(t) = &e.trace_id
+            && let Some(ids) = self.by_trace.get_mut(t)
+        {
+            if ids.front() == Some(&e.id) {
+                ids.pop_front();
+            } else {
+                ids.retain(|i| *i != e.id);
+            }
+            if ids.is_empty() {
+                self.by_trace.remove(t);
+            }
+        }
+    }
+
+    fn reindex(&mut self) {
+        self.by_trace.clear();
+        let entries = std::mem::take(&mut self.entries);
+        for e in &entries {
+            self.index(e);
+        }
+        self.entries = entries;
+    }
+
+    fn at(&self, id: i64) -> Option<&JournalEntry> {
+        let i = self.entries.partition_point(|e| e.id < id);
+        self.entries.get(i).filter(|e| e.id == id)
+    }
+
+    /// Entries accepted by the filter, newest first. A trace filter reads only the entries of that
+    /// trace instead of the whole ring.
+    fn matching<'a>(
+        &'a self,
+        filter: &'a JournalFilter,
+    ) -> Box<dyn Iterator<Item = &'a JournalEntry> + 'a> {
+        match filter.trace_id.as_deref() {
+            Some(t) => {
+                let ids = crate::model::normalize_trace_id(t).and_then(|t| self.by_trace.get(&t));
+                Box::new(
+                    ids.into_iter()
+                        .flat_map(|ids| ids.iter().rev())
+                        .filter_map(|id| self.at(*id))
+                        .filter(|e| filter.accepts(e)),
+                )
+            }
+            None => Box::new(self.entries.iter().rev().filter(|e| filter.accepts(e))),
+        }
+    }
+}
+
 pub struct MemoryJournal {
-    entries: Mutex<std::collections::VecDeque<JournalEntry>>,
+    ring: Mutex<JournalRing>,
     next: AtomicI64,
     capacity: usize,
 }
@@ -123,7 +186,7 @@ pub struct MemoryJournal {
 impl MemoryJournal {
     pub fn new(capacity: usize) -> Self {
         Self {
-            entries: Mutex::new(std::collections::VecDeque::new()),
+            ring: Mutex::new(JournalRing::default()),
             next: AtomicI64::new(1),
             capacity: capacity.max(1),
         }
@@ -133,61 +196,54 @@ impl MemoryJournal {
 #[async_trait]
 impl JournalStore for MemoryJournal {
     async fn append(&self, entry: &JournalEntry) -> StoreResult<i64> {
+        let mut ring = self.ring.lock().await;
         let id = self.next.fetch_add(1, Ordering::SeqCst);
         let mut e = entry.clone();
         e.id = id;
-        let mut entries = self.entries.lock().await;
-        entries.push_back(e);
-        while entries.len() > self.capacity {
-            entries.pop_front();
+        ring.index(&e);
+        ring.entries.push_back(e);
+        while ring.entries.len() > self.capacity {
+            if let Some(old) = ring.entries.pop_front() {
+                ring.unindex_oldest(&old);
+            }
         }
         Ok(id)
     }
 
     async fn query(&self, filter: &JournalFilter) -> StoreResult<Vec<JournalEntry>> {
-        let entries = self.entries.lock().await;
+        let ring = self.ring.lock().await;
         let limit = filter.limit.unwrap_or(100).clamp(1, 10_000) as usize;
-        Ok(entries
-            .iter()
-            .rev()
-            .filter(|e| filter.accepts(e))
-            .take(limit)
-            .cloned()
-            .collect())
+        Ok(ring.matching(filter).take(limit).cloned().collect())
     }
 
     async fn count(&self, filter: &JournalFilter) -> StoreResult<i64> {
-        Ok(self
-            .entries
-            .lock()
-            .await
-            .iter()
-            .filter(|e| filter.accepts(e))
-            .count() as i64)
+        Ok(self.ring.lock().await.matching(filter).count() as i64)
     }
 
     async fn clear(&self, spaces: &SpaceFilter) -> StoreResult<u64> {
-        let mut entries = self.entries.lock().await;
-        let before = entries.len();
-        entries.retain(|e| !spaces.matches(e.space.as_deref()));
-        Ok((before - entries.len()) as u64)
+        let mut ring = self.ring.lock().await;
+        let before = ring.entries.len();
+        ring.entries.retain(|e| !spaces.matches(e.space.as_deref()));
+        let removed = (before - ring.entries.len()) as u64;
+        if removed > 0 {
+            ring.reindex();
+        }
+        Ok(removed)
     }
 
     async fn purge_older_than(&self, at: DateTime<Utc>) -> StoreResult<u64> {
-        let mut entries = self.entries.lock().await;
-        let before = entries.len();
-        entries.retain(|e| e.at >= at);
-        Ok((before - entries.len()) as u64)
+        let mut ring = self.ring.lock().await;
+        let before = ring.entries.len();
+        ring.entries.retain(|e| e.at >= at);
+        let removed = (before - ring.entries.len()) as u64;
+        if removed > 0 {
+            ring.reindex();
+        }
+        Ok(removed)
     }
 
     async fn get(&self, id: i64) -> StoreResult<Option<JournalEntry>> {
-        Ok(self
-            .entries
-            .lock()
-            .await
-            .iter()
-            .find(|e| e.id == id)
-            .cloned())
+        Ok(self.ring.lock().await.at(id).cloned())
     }
 
     async fn query_page(
@@ -195,12 +251,10 @@ impl JournalStore for MemoryJournal {
         filter: &JournalFilter,
         offset: i64,
     ) -> StoreResult<Vec<JournalEntry>> {
-        let entries = self.entries.lock().await;
+        let ring = self.ring.lock().await;
         let limit = filter.limit.unwrap_or(100).clamp(1, 10_000) as usize;
-        Ok(entries
-            .iter()
-            .rev()
-            .filter(|e| filter.accepts(e))
+        Ok(ring
+            .matching(filter)
             .skip(offset.max(0) as usize)
             .take(limit)
             .cloned()
@@ -209,15 +263,20 @@ impl JournalStore for MemoryJournal {
 
     async fn delete_ids(&self, ids: &[i64]) -> StoreResult<u64> {
         let set: std::collections::HashSet<i64> = ids.iter().copied().collect();
-        let mut entries = self.entries.lock().await;
-        let before = entries.len();
-        entries.retain(|e| !set.contains(&e.id));
-        Ok((before - entries.len()) as u64)
+        let mut ring = self.ring.lock().await;
+        let before = ring.entries.len();
+        ring.entries.retain(|e| !set.contains(&e.id));
+        let removed = (before - ring.entries.len()) as u64;
+        if removed > 0 {
+            ring.reindex();
+        }
+        Ok(removed)
     }
 
     async fn stub_hits(&self, since: Option<DateTime<Utc>>) -> StoreResult<Vec<Uuid>> {
-        let entries = self.entries.lock().await;
-        let set: std::collections::BTreeSet<Uuid> = entries
+        let ring = self.ring.lock().await;
+        let set: std::collections::BTreeSet<Uuid> = ring
+            .entries
             .iter()
             .filter(|e| since.is_none_or(|s| e.at >= s))
             .filter_map(|e| e.stub_id)
@@ -729,6 +788,56 @@ pub fn memory_stores(journal_capacity: usize) -> Stores {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn traced(trace: Option<&str>) -> JournalEntry {
+        serde_json::from_value(serde_json::json!({
+            "at": Utc::now(), "source": "stubs", "method": "GET", "path": "/x", "query": "",
+            "headers": {}, "body": "", "status": 200, "responseBody": "", "matched": true,
+            "durationMs": 1, "traceId": trace
+        }))
+        .unwrap()
+    }
+
+    #[tokio::test]
+    async fn the_memory_journal_filters_by_trace_through_its_index() {
+        let j = MemoryJournal::new(5);
+        let (a, b) = ("a".repeat(32), "b".repeat(32));
+        let by = |t: &str| JournalFilter {
+            trace_id: Some(t.into()),
+            ..Default::default()
+        };
+        let mut ids = Vec::new();
+        for t in [&a, &b, &a, &a] {
+            ids.push(j.append(&traced(Some(t))).await.unwrap());
+        }
+        j.append(&traced(None)).await.unwrap();
+        let got = j.query(&by(&a)).await.unwrap();
+        assert_eq!(
+            got.iter().map(|e| e.id).collect::<Vec<_>>(),
+            [ids[3], ids[2], ids[0]]
+        );
+        assert_eq!(j.count(&by(&a.to_uppercase())).await.unwrap(), 3);
+        assert_eq!(j.count(&by("bogus")).await.unwrap(), 0);
+        let page = JournalFilter {
+            limit: Some(1),
+            ..by(&a)
+        };
+        assert_eq!(j.query_page(&page, 2).await.unwrap()[0].id, ids[0]);
+        j.append(&traced(Some(&b))).await.unwrap();
+        assert_eq!(
+            j.count(&by(&a)).await.unwrap(),
+            2,
+            "the oldest entry fell out of the ring"
+        );
+        j.delete_ids(&[ids[2]]).await.unwrap();
+        assert_eq!(j.count(&by(&a)).await.unwrap(), 1);
+        assert_eq!(j.get(ids[3]).await.unwrap().unwrap().id, ids[3]);
+        j.purge_older_than(Utc::now() + chrono::Duration::hours(1))
+            .await
+            .unwrap();
+        assert_eq!(j.count(&by(&a)).await.unwrap(), 0);
+        assert!(j.ring.lock().await.by_trace.is_empty());
+    }
 
     #[tokio::test]
     async fn the_memory_outbox_is_bounded() {

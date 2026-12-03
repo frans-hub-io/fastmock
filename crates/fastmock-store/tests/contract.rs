@@ -139,6 +139,111 @@ fn entry(source: &str, path: &str, corr: Option<&str>, matched: bool) -> Journal
         trace_id: Some("0af7651916cd43dd8448eb211c80319c".into()),
         space: None,
         grpc: None,
+        fault: None,
+    }
+}
+
+fn traced(path: &str, trace: &str, fault: Option<fastmock_core::InjectedFault>) -> JournalEntry {
+    JournalEntry {
+        trace_id: Some(trace.into()),
+        fault,
+        ..entry("stubs", path, None, true)
+    }
+}
+
+#[tokio::test]
+async fn journal_trace_filter_and_fault_contract() {
+    use fastmock_core::{FaultOrigin, InjectedFault, InjectedFaultKind};
+    let (a, b) = (
+        "0af7651916cd43dd8448eb211c80319c",
+        "11111111111111111111111111111111",
+    );
+    let reset = InjectedFault {
+        rule: Some("flaky".into()),
+        ms: Some(250),
+        ..InjectedFault::new(InjectedFaultKind::ConnectionReset, FaultOrigin::Chaos)
+    };
+    for (name, s) in all_backends().await {
+        s.journal.clear(&SpaceFilter::Any).await.unwrap();
+        s.journal.append(&traced("/a1", a, None)).await.unwrap();
+        s.journal.append(&traced("/b1", b, None)).await.unwrap();
+        let faulty = s
+            .journal
+            .append(&traced("/a2", a, Some(reset.clone())))
+            .await
+            .unwrap();
+        s.journal.append(&traced("/a3", a, None)).await.unwrap();
+        let mut no_trace = entry("stubs", "/none", None, true);
+        no_trace.trace_id = None;
+        s.journal.append(&no_trace).await.unwrap();
+        let by = |t: &str| JournalFilter {
+            trace_id: Some(t.into()),
+            ..Default::default()
+        };
+        let got = s.journal.query(&by(a)).await.unwrap();
+        let paths: Vec<&str> = got.iter().map(|e| e.path.as_str()).collect();
+        assert_eq!(paths, ["/a3", "/a2", "/a1"], "{name}: newest first");
+        assert_eq!(s.journal.count(&by(a)).await.unwrap(), 3, "{name}");
+        assert_eq!(s.journal.count(&by(b)).await.unwrap(), 1, "{name}");
+        assert_eq!(
+            s.journal.count(&by(&a.to_uppercase())).await.unwrap(),
+            3,
+            "{name}: case is normalised"
+        );
+        let tp = format!("00-{a}-b7ad6b7169203331-01");
+        assert_eq!(
+            s.journal.count(&by(&tp)).await.unwrap(),
+            3,
+            "{name}: a traceparent is accepted"
+        );
+        assert_eq!(
+            s.journal.count(&by(&"2".repeat(32))).await.unwrap(),
+            0,
+            "{name}"
+        );
+        assert_eq!(
+            s.journal.count(&by("not-a-trace")).await.unwrap(),
+            0,
+            "{name}"
+        );
+        let page = JournalFilter {
+            limit: Some(1),
+            ..by(a)
+        };
+        let p2 = s.journal.query_page(&page, 1).await.unwrap();
+        assert_eq!(p2.len(), 1, "{name}");
+        assert_eq!(p2[0].path, "/a2", "{name}: paging works with the filter");
+        let both = JournalFilter {
+            matched: Some(true),
+            path_prefix: Some("/a2".into()),
+            ..by(a)
+        };
+        assert_eq!(s.journal.count(&both).await.unwrap(), 1, "{name}");
+        let one = s.journal.get(faulty).await.unwrap().unwrap();
+        assert_eq!(one.fault.as_ref(), Some(&reset), "{name}: fault round trip");
+        let all = s.journal.query(&JournalFilter::default()).await.unwrap();
+        assert_eq!(
+            all.iter().filter(|e| e.fault.is_some()).count(),
+            1,
+            "{name}"
+        );
+        s.journal
+            .append_many(&[traced(
+                "/many",
+                b,
+                Some(InjectedFault::delay(1500, FaultOrigin::Config)),
+            )])
+            .await
+            .unwrap();
+        let many = s.journal.query(&by(b)).await.unwrap();
+        assert_eq!(many[0].fault.as_ref().unwrap().ms, Some(1500), "{name}");
+        s.journal.delete_ids(&[faulty]).await.unwrap();
+        assert_eq!(s.journal.count(&by(a)).await.unwrap(), 2, "{name}: delete");
+        s.journal
+            .purge_older_than(Utc::now() + chrono::Duration::hours(1))
+            .await
+            .unwrap();
+        assert_eq!(s.journal.count(&by(a)).await.unwrap(), 0, "{name}: purge");
     }
 }
 
