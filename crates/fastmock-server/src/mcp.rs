@@ -174,6 +174,8 @@ struct FindRequestsArgs {
     body_contains: Option<String>,
     /// Only requests with this correlation id.
     correlation: Option<String>,
+    /// Only requests of this W3C trace id (32 hex characters) or `traceparent` value.
+    trace_id: Option<String>,
     /// `stubs` for stub traffic, or a plugin name.
     source: Option<String>,
     /// Only requests at or after this instant (RFC 3339, e.g. `2026-01-31T12:00:00Z`).
@@ -519,7 +521,7 @@ const TOOLS: &[ToolSpec] = &[
     ToolSpec {
         name: "find_requests",
         title: "Find requests in the journal",
-        description: "Search the request journal (requests the mock received, newest first) by method, path prefix, matched/unmatched, stub id, body text, correlation, source and time, or with a stub request `pattern`. Headers, query parameters and bodies are recorded with secrets redacted; bodies are cut to maxBodyBytes. REST: GET /__admin/requests, or POST /__admin/requests/find with a pattern.",
+        description: "Search the request journal (requests the mock received, newest first) by method, path prefix, matched/unmatched, stub id, body text, correlation, trace id, source and time, or with a stub request `pattern`. Each entry has `traceId` and, when the mock injected a delay or fault on purpose, `fault` ({kind, origin, ms, status, rule}). Headers, query parameters and bodies are recorded with secrets redacted; bodies are cut to maxBodyBytes. REST: GET /__admin/requests, or POST /__admin/requests/find with a pattern.",
         permission: Permission::JournalRead,
         input: schema::<FindRequestsArgs>,
         output: || out_list("requests"),
@@ -530,7 +532,7 @@ const TOOLS: &[ToolSpec] = &[
     ToolSpec {
         name: "get_request",
         title: "Get one journal entry",
-        description: "One recorded request with its headers, query, body, response status and body, matched stub, space and trace id (secrets redacted, bodies cut to maxBodyBytes). REST: GET /__admin/requests/{id}.",
+        description: "One recorded request with its headers, query, body, response status and body, matched stub, space, trace id and the injected `fault` if any (secrets redacted, bodies cut to maxBodyBytes). REST: GET /__admin/requests/{id}.",
         permission: Permission::JournalRead,
         input: schema::<GetRequestArgs>,
         output: out_any,
@@ -1080,6 +1082,7 @@ impl McpServer {
                             || x.stub_id.is_some()
                             || x.body_contains.is_some()
                             || x.correlation.is_some()
+                            || x.trace_id.is_some()
                             || x.offset.is_some()
                         {
                             return Err(ToolError::Invalid(
@@ -1108,6 +1111,7 @@ impl McpServer {
                             .opt("stubId", x.stub_id)
                             .opt("bodyContains", x.body_contains)
                             .opt("correlation", x.correlation)
+                            .opt("traceId", x.trace_id)
                             .opt("source", x.source)
                             .opt("since", x.since)
                             .with("limit", limit)

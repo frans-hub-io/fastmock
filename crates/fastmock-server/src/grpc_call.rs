@@ -93,6 +93,7 @@ pub struct CallRecord {
     pub response_truncated: bool,
     pub status: u32,
     pub message: String,
+    pub injected: Option<fastmock_core::InjectedFault>,
     request_bytes: usize,
     response_bytes: usize,
     cap: usize,
@@ -539,6 +540,10 @@ impl Out {
         self.log.with(|r| {
             r.status = 14;
             r.message = format!("fault injected: {f:?}");
+            r.injected = Some(fastmock_core::InjectedFault::new(
+                fastmock_core::InjectedFaultKind::of_fault(f),
+                fastmock_core::FaultOrigin::Config,
+            ));
         });
         if matches!(
             f,

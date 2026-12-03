@@ -20,7 +20,7 @@ import {
 import { useDebouncedValue } from '@mantine/hooks';
 import { IconActivity, IconPlayerPause, IconPlayerPlay, IconPlus, IconRefresh, IconSearch, IconTrash } from '@tabler/icons-react';
 import { keepPreviousData, useQuery } from '@tanstack/react-query';
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import { Link, useNavigate, useSearchParams } from 'react-router';
 import { client, unwrap } from '../api/client';
 import { confirmAction, useApiMutation } from '../api/mutations';
@@ -35,6 +35,7 @@ import { toCurl } from '../lib/curl';
 import { formatAbsolute, headerValue } from '../lib/format';
 import { docsUrl } from '../lib/docs';
 import { stubFromJournal } from '../lib/stubs';
+import { faultDetail, faultLabel } from '../lib/fault';
 import { formatMs } from '../lib/traffic';
 import { useDensity } from '../lib/ui';
 import { defaultDataPlaneBase, storedDataPlaneBase, useUiConfig } from '../api/uiConfig';
@@ -66,6 +67,11 @@ export function EntryDetail({ entry }: { entry: JournalEntry }) {
           <Badge variant="outline" color="gray" tt="none">
             {entry.source}
           </Badge>
+          {entry.fault && (
+            <ToneBadge tone="warning" testId="fault-head">
+              {faultLabel(entry.fault)}
+            </ToneBadge>
+          )}
           {entry.grpc && (
             <ToneBadge tone={entry.grpc.status === 0 ? 'success' : 'danger'} testId="grpc-status-head">
               gRPC {grpcCodeName(entry.grpc.status)}
@@ -102,7 +108,9 @@ export function EntryDetail({ entry }: { entry: JournalEntry }) {
             <Table.Td className="mono">
               {entry.traceId ? (
                 <Group gap={4} wrap="nowrap">
-                  {entry.traceId}
+                  <Anchor component={Link} to={`/requests?traceId=${entry.traceId}`} className="mono" size="sm" title="Show every request of this trace">
+                    {entry.traceId}
+                  </Anchor>
                   <Copy value={entry.traceId} label="Copy trace id" />
                 </Group>
               ) : (
@@ -110,6 +118,12 @@ export function EntryDetail({ entry }: { entry: JournalEntry }) {
               )}
             </Table.Td>
           </Table.Tr>
+          {entry.fault && (
+            <Table.Tr>
+              <Table.Td c="dimmed">Injected fault</Table.Td>
+              <Table.Td data-testid="fault-detail">{faultDetail(entry.fault)}</Table.Td>
+            </Table.Tr>
+          )}
           <Table.Tr>
             <Table.Td c="dimmed">Correlation</Table.Td>
             <Table.Td className="mono">{entry.correlation ?? '—'}</Table.Td>
@@ -200,11 +214,17 @@ export default function Journal() {
   const [pathPrefix, setPathPrefix] = useState(get('pathPrefix'));
   const [bodyContains, setBodyContains] = useState(get('bodyContains'));
   const [correlation, setCorrelation] = useState(get('correlation'));
+  const [traceId, setTraceId] = useState(get('traceId'));
   const [source, setSource] = useState(get('source'));
   const [dPath] = useDebouncedValue(pathPrefix, 300);
   const [dBody] = useDebouncedValue(bodyContains, 300);
   const [dCorr] = useDebouncedValue(correlation, 300);
   const [dSource] = useDebouncedValue(source, 300);
+  const [dTrace] = useDebouncedValue(traceId.trim(), 300);
+  const urlTrace = get('traceId');
+  useEffect(() => {
+    setTraceId(urlTrace);
+  }, [urlTrace]);
   const matched = params.get('matched') ?? 'all';
   const method = params.get('method');
   const since = get('since');
@@ -224,6 +244,7 @@ export default function Journal() {
     pathPrefix: dPath || undefined,
     bodyContains: dBody || undefined,
     correlation: dCorr || undefined,
+    traceId: dTrace || undefined,
     source: dSource || undefined,
     since: since ? new Date(since).toISOString() : undefined,
     limit,
@@ -358,6 +379,19 @@ export default function Journal() {
           className="fm-more"
           data-open={more || undefined}
         />
+        <TextInput
+          placeholder="Trace id or traceparent"
+          value={traceId}
+          onChange={(e) => {
+            setTraceId(e.currentTarget.value);
+            setParam('traceId', e.currentTarget.value.trim());
+          }}
+          aria-label="Trace id"
+          w={260}
+          className="fm-more"
+          classNames={{ input: 'mono' }}
+          data-open={more || undefined}
+        />
         <TextInput type="datetime-local" value={since} onChange={(e) => setParam('since', e.currentTarget.value)} aria-label="Since" w={210} className="fm-more" data-open={more || undefined} />
         <NumberInput value={limit} onChange={(v) => setParam('limit', String(v || 200))} min={1} max={10000} w={100} aria-label="Limit" className="fm-more" data-open={more || undefined} />
       </div>
@@ -398,6 +432,7 @@ export default function Journal() {
               <Table.Th>Status</Table.Th>
               <Table.Th>Match</Table.Th>
               <Table.Th>Duration</Table.Th>
+              <Table.Th>Fault</Table.Th>
               <Table.Th>Source</Table.Th>
               {spaces.enabled && <Table.Th>Space</Table.Th>}
               <Table.Th w={84}>
@@ -439,6 +474,17 @@ export default function Journal() {
                 </Table.Td>
                 <Table.Td data-label="Duration" className="tabular">
                   {formatMs(r.durationMs)}
+                </Table.Td>
+                <Table.Td data-label="Fault" data-empty={r.fault ? undefined : true}>
+                  {r.fault && (
+                    <Tooltip label={faultDetail(r.fault)}>
+                      <span>
+                        <ToneBadge tone="warning" testId="fault-badge">
+                          {faultLabel(r.fault)}
+                        </ToneBadge>
+                      </span>
+                    </Tooltip>
+                  )}
                 </Table.Td>
                 <Table.Td data-label="Source">
                   <span className="fm-chip">{r.source}</span>

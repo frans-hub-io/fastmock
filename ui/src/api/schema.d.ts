@@ -2542,6 +2542,11 @@ export interface components {
         };
         /** @enum {string} */
         Fault: "EMPTY_RESPONSE" | "MALFORMED_JSON" | "CONNECTION_RESET" | "RANDOM_DATA_THEN_CLOSE" | "MALFORMED_RESPONSE_CHUNK";
+        /**
+         * @description Where an injected fault comes from.
+         * @enum {string}
+         */
+        FaultOrigin: "config" | "chaos";
         FileInfo: {
             /** @example users/42.json */
             name: string;
@@ -2871,6 +2876,34 @@ export interface components {
             /** @description The stored message (one entry). */
             messages: components["schemas"]["MailEntry"][];
         };
+        /** @description A fault or delay FastMock injected into one response. */
+        InjectedFault: {
+            kind: components["schemas"]["InjectedFaultKind"];
+            origin: components["schemas"]["FaultOrigin"];
+            /** @description Chaos rule id when `origin` is `chaos`. */
+            rule?: string | null;
+            /**
+             * Format: int64
+             * @description Milliseconds the response was delayed (also set for a fault that came after a delay), or the
+             *     total duration of a `dribble`.
+             */
+            ms?: number | null;
+            /**
+             * Format: int32
+             * @description The status of an `error_status` fault.
+             */
+            status?: number | null;
+            /**
+             * Format: int32
+             * @description Number of chunks of a `dribble`.
+             */
+            chunks?: number | null;
+        };
+        /**
+         * @description What kind of failure or slowdown was injected.
+         * @enum {string}
+         */
+        InjectedFaultKind: "delay" | "dribble" | "error_status" | "connection_reset" | "empty_response" | "malformed_json" | "random_data_then_close" | "malformed_response_chunk";
         JournalEntry: {
             /** Format: int64 */
             id?: number;
@@ -2897,12 +2930,18 @@ export interface components {
             /** @description Space of the stub that matched; absent for unmatched requests and global stubs. */
             space?: string | null;
             grpc?: null | components["schemas"]["GrpcCallInfo"];
+            fault?: null | components["schemas"]["InjectedFault"];
         };
         JournalFilter: {
             source?: string | null;
             method?: string | null;
             pathPrefix?: string | null;
             correlation?: string | null;
+            /**
+             * @description W3C trace id (32 hex characters, any case) or a whole `traceparent` value; use
+             *     [`normalize_trace_id`] to validate it.
+             */
+            traceId?: string | null;
             bodyContains?: string | null;
             matched?: boolean | null;
             /** Format: uuid */
@@ -10070,6 +10109,11 @@ export interface operations {
                 method?: string;
                 pathPrefix?: string;
                 correlation?: string;
+                /**
+                 * @description Only entries of this W3C trace id: 32 hexadecimal characters in any case, or a whole `traceparent`
+                 *     value. Exact match on an indexed column.
+                 */
+                traceId?: string;
                 bodyContains?: string;
                 matched?: boolean;
                 stubId?: string;
@@ -10193,6 +10237,11 @@ export interface operations {
                 method?: string;
                 pathPrefix?: string;
                 correlation?: string;
+                /**
+                 * @description Only entries of this W3C trace id: 32 hexadecimal characters in any case, or a whole `traceparent`
+                 *     value. Exact match on an indexed column.
+                 */
+                traceId?: string;
                 bodyContains?: string;
                 matched?: boolean;
                 stubId?: string;

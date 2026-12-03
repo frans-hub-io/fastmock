@@ -1,5 +1,23 @@
 # Release notes
 
+## Unreleased
+
+### New
+
+- **Journal by trace id.** `traceId` filters the request journal by W3C trace id (or a whole `traceparent`
+  value) through an index, in the admin API, the MCP tool `find_requests` and the Java client. See
+  [Find a trace](guide/verification.md#find-a-trace).
+- **Injected faults in the journal.** Entries carry `fault` when FastMock delayed or broke the response on purpose
+  (stub delays and faults, chunked dribble, global delays, chaos rules). The journal UI shows it. See
+  [Injected faults](guide/verification.md#injected-faults).
+
+### Upgrading
+
+- Two PostgreSQL migrations run: a nullable `fault` column on `fm_journal` and an index on `trace_id` built with
+  `CREATE INDEX CONCURRENTLY`, so replicas keep writing while it builds. Older replicas keep working during a rolling
+  update; they do not record `fault`.
+- The Java client's `RecordedRequest` record has a new last component, `fault`.
+
 ## 0.1.0-dev15
 
 Published as `franshub/fastmock:0.1.0-dev15` and `franshub/fastmock-operator:0.1.0-dev15` for `linux/amd64` and

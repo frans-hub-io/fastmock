@@ -1244,6 +1244,9 @@ pub struct RequestsQuery {
     method: Option<String>,
     path_prefix: Option<String>,
     correlation: Option<String>,
+    /// Only entries of this W3C trace id: 32 hexadecimal characters in any case, or a whole `traceparent`
+    /// value. Exact match on an indexed column.
+    trace_id: Option<String>,
     body_contains: Option<String>,
     matched: Option<bool>,
     stub_id: Option<Uuid>,
@@ -1263,6 +1266,7 @@ impl From<RequestsQuery> for JournalFilter {
             method: q.method,
             path_prefix: q.path_prefix,
             correlation: q.correlation,
+            trace_id: q.trace_id,
             body_contains: q.body_contains,
             matched: q.matched,
             stub_id: q.stub_id,
@@ -1322,6 +1326,7 @@ pub async fn list_requests(
     let offset = q.offset;
     let sel = spaces::select(&app, &p, Permission::JournalRead, q.space.take().as_deref())?;
     let mut f: JournalFilter = q.into();
+    f.normalize().map_err(bad)?;
     f.spaces = sel;
     journal_page(&app, f, offset).await
 }
@@ -1349,6 +1354,7 @@ pub async fn count_requests(
 ) -> ApiResult<Json<CountResult>> {
     let sel = spaces::select(&app, &p, Permission::JournalRead, q.space.take().as_deref())?;
     let mut f: JournalFilter = q.into();
+    f.normalize().map_err(bad)?;
     f.spaces = sel;
     count_bounded(&app, f).await
 }
@@ -1383,6 +1389,7 @@ pub async fn count_requests_post(
     Query(q): Query<SpaceQuery>,
     Json(mut f): Json<JournalFilter>,
 ) -> ApiResult<Json<CountResult>> {
+    f.normalize().map_err(bad)?;
     f.spaces = spaces::select(&app, &p, Permission::JournalRead, q.space.as_deref())?;
     count_bounded(&app, f).await
 }

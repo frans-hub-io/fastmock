@@ -136,6 +136,66 @@ async fn skip_mode_checks_the_schema_version() {
     assert!(e.contains("never be edited"), "{e}");
 }
 
+#[tokio::test]
+async fn journal_fault_and_trace_index_migrate_an_existing_database() {
+    let Some(url) = fresh_database().await else {
+        return;
+    };
+    let pg = PgStore::connect(&url, 2).await.unwrap();
+    pg.migrate().await.unwrap();
+    for sql in [
+        "drop index fm_journal_trace_id",
+        "alter table fm_journal drop column fault",
+        "delete from _sqlx_migrations where version >= 19",
+    ] {
+        sqlx::query(sql).execute(pg.pool()).await.unwrap();
+    }
+    let old = "insert into fm_journal (at, source, method, path, query, headers, body, status, response_body, matched, duration_ms, trace_id) values (now(), 'stubs', 'GET', $1, '', '{}', '', 200, '', true, 1, $2)";
+    for (path, trace) in [
+        ("/old-a", Some("0af7651916cd43dd8448eb211c80319c")),
+        ("/old-b", None),
+    ] {
+        sqlx::query(old)
+            .bind(path)
+            .bind(trace)
+            .execute(pg.pool())
+            .await
+            .unwrap();
+    }
+    let applied = pg.migrate().await.unwrap();
+    assert_eq!(
+        applied.iter().map(|m| m.version).collect::<Vec<_>>(),
+        vec![19, 20],
+        "{applied:?}"
+    );
+    let valid: bool = sqlx::query_scalar(
+        "select i.indisvalid from pg_index i join pg_class c on c.oid = i.indexrelid where c.relname = 'fm_journal_trace_id'",
+    )
+    .fetch_one(pg.pool())
+    .await
+    .unwrap();
+    assert!(valid, "the trace index is built and valid");
+    let by_trace = JournalFilter {
+        trace_id: Some("0AF7651916CD43DD8448EB211C80319C".into()),
+        ..Default::default()
+    };
+    let rows = JournalStore::query(&pg, &by_trace).await.unwrap();
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0].path, "/old-a");
+    assert!(rows[0].fault.is_none(), "old rows have no fault");
+    let mut e = journal_entry();
+    e.trace_id = Some("0af7651916cd43dd8448eb211c80319c".into());
+    e.fault = Some(fastmock_core::InjectedFault::delay(
+        40,
+        fastmock_core::FaultOrigin::Config,
+    ));
+    JournalStore::append(&pg, &e).await.unwrap();
+    let rows = JournalStore::query(&pg, &by_trace).await.unwrap();
+    assert_eq!(rows.len(), 2);
+    assert_eq!(rows[0].fault.as_ref().unwrap().ms, Some(40));
+    assert!(pg.migrate().await.unwrap().is_empty());
+}
+
 /// Indexes on tables that already hold data are built with `CREATE INDEX CONCURRENTLY` in migrations of
 /// their own that run outside a transaction, so writes of running replicas never wait for them.
 #[test]
@@ -222,6 +282,7 @@ fn journal_entry() -> JournalEntry {
         trace_id: None,
         space: None,
         grpc: None,
+        fault: None,
     }
 }
 

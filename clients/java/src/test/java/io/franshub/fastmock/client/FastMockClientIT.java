@@ -126,6 +126,27 @@ class FastMockClientIT {
     }
 
     @Test
+    void journalByTraceIdShowsTheInjectedFault() throws Exception {
+        String path = "/it-trace-" + UUID.randomUUID();
+        String trace = UUID.randomUUID().toString().replace("-", "");
+        fm.call("POST", "stubs", Map.of(
+                "request", Map.of("urlPath", path),
+                "response", Map.of("status", 200, "delay", Map.of("fixedMs", 40))));
+        var b = HttpRequest.newBuilder(URI.create(data + path))
+                .header("traceparent", "00-" + trace + "-00f067aa0ba902b7-01").GET();
+        assertEquals(200, http.send(b.build(), HttpResponse.BodyHandlers.ofString()).statusCode());
+        var found = fm.awaitRequests(RequestFilter.traceId(trace.toUpperCase()), 1, Duration.ofSeconds(5));
+        assertEquals(1, found.size());
+        assertEquals(trace, found.get(0).traceId());
+        assertEquals("delay", found.get(0).fault().path("kind").asText());
+        assertEquals(40, found.get(0).fault().path("ms").asInt());
+        assertEquals(1, fm.countRequests(RequestFilter.all().withTraceId("00-" + trace + "-00f067aa0ba902b7-01")));
+        var old = new FastMock.RecordedRequest(1, "t", "stubs", "GET", "/", "", Map.of(), "", 200, "", null, null,
+                true, 1, null);
+        assertEquals(null, old.fault());
+    }
+
+    @Test
     void messageCapture() throws Exception {
         assumeTrue(System.getenv("FASTMOCK_TEST_MQTT") != null, "FASTMOCK_TEST_MQTT is not set");
         assumeTrue(fm.call("GET", "version", null).path("features").toString().contains("\"capture\""),

@@ -126,7 +126,7 @@ only when [mail capture](mail.md) is on.
 | `update_stub` | Replace a stub (`stub`) or merge-patch it (`patch`) | `stubs:write` | `PUT` / `PATCH /__admin/stubs/{id}` |
 | `delete_stub` | Delete a stub | `stubs:write` | `DELETE /__admin/stubs/{id}` |
 | `validate_stub` | Check a stub without saving it | `stubs:read` | `POST /__admin/stubs/validate` |
-| `find_requests` | Search the journal by filters or a request pattern | `journal:read` | `GET /__admin/requests`, `POST /__admin/requests/find` |
+| `find_requests` | Search the journal by filters (including `traceId`) or a request pattern | `journal:read` | `GET /__admin/requests`, `POST /__admin/requests/find` |
 | `get_request` | One journal entry | `journal:read` | `GET /__admin/requests/{id}` |
 | `near_misses` | The closest stubs to a journal entry or a request, with what differed | `journal:read` | `POST /__admin/requests/near-misses` |
 | `verify` | Check a request count (`count`, `atLeast`, `atMost`) | `journal:read` | `POST /__admin/verify` |

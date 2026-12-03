@@ -160,6 +160,9 @@ pub async fn upgrade(
             .instrument(span)
         });
     resp.extensions_mut().insert(hit);
+    if let Some(f) = crate::dataplane::delay_fault(delay) {
+        resp.extensions_mut().insert(f);
+    }
     resp.extensions_mut().insert(crate::extras::Streaming);
     resp
 }

@@ -7521,6 +7521,15 @@
             }
           },
           {
+            "name": "traceId",
+            "in": "query",
+            "description": "Only entries of this W3C trace id: 32 hexadecimal characters in any case, or a whole `traceparent`\nvalue. Exact match on an indexed column.",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
             "name": "bodyContains",
             "in": "query",
             "required": false,
@@ -7746,6 +7755,15 @@
           {
             "name": "correlation",
             "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "traceId",
+            "in": "query",
+            "description": "Only entries of this W3C trace id: 32 hexadecimal characters in any case, or a whole `traceparent`\nvalue. Exact match on an indexed column.",
             "required": false,
             "schema": {
               "type": "string"
@@ -13183,6 +13201,14 @@
           "MALFORMED_RESPONSE_CHUNK"
         ]
       },
+      "FaultOrigin": {
+        "type": "string",
+        "description": "Where an injected fault comes from.",
+        "enum": [
+          "config",
+          "chaos"
+        ]
+      },
       "FileInfo": {
         "type": "object",
         "required": [
@@ -14158,6 +14184,70 @@
           }
         }
       },
+      "InjectedFault": {
+        "type": "object",
+        "description": "A fault or delay FastMock injected into one response.",
+        "required": [
+          "kind",
+          "origin"
+        ],
+        "properties": {
+          "kind": {
+            "$ref": "#/components/schemas/InjectedFaultKind"
+          },
+          "origin": {
+            "$ref": "#/components/schemas/FaultOrigin"
+          },
+          "rule": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Chaos rule id when `origin` is `chaos`."
+          },
+          "ms": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "description": "Milliseconds the response was delayed (also set for a fault that came after a delay), or the\ntotal duration of a `dribble`.",
+            "minimum": 0
+          },
+          "status": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int32",
+            "description": "The status of an `error_status` fault.",
+            "minimum": 0
+          },
+          "chunks": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int32",
+            "description": "Number of chunks of a `dribble`.",
+            "minimum": 0
+          }
+        }
+      },
+      "InjectedFaultKind": {
+        "type": "string",
+        "description": "What kind of failure or slowdown was injected.",
+        "enum": [
+          "delay",
+          "dribble",
+          "error_status",
+          "connection_reset",
+          "empty_response",
+          "malformed_json",
+          "random_data_then_close",
+          "malformed_response_chunk"
+        ]
+      },
       "JournalEntry": {
         "type": "object",
         "required": [
@@ -14258,6 +14348,17 @@
                 "description": "gRPC call details: kind, final status and message counts. For gRPC calls `body` holds the request\nmessage as JSON (a JSON array of messages for client-streaming and bidirectional calls) and\n`responseBody` the response message (a JSON array for server-streaming and bidirectional calls)."
               }
             ]
+          },
+          "fault": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/InjectedFault",
+                "description": "The fault or delay FastMock injected on purpose into this response; absent when nothing was\ninjected. A stub that simply answers with a 5xx status is not a fault."
+              }
+            ]
           }
         }
       },
@@ -14287,6 +14388,13 @@
               "string",
               "null"
             ]
+          },
+          "traceId": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "W3C trace id (32 hex characters, any case) or a whole `traceparent` value; use\n[`normalize_trace_id`] to validate it."
           },
           "bodyContains": {
             "type": [

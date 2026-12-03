@@ -22,6 +22,11 @@ public final class RequestFilter {
         return new RequestFilter().and("correlation", correlation);
     }
 
+    /** Only the requests of one W3C trace: 32 hex characters in any case, or a whole {@code traceparent} value. */
+    public static RequestFilter traceId(String traceIdOrTraceparent) {
+        return new RequestFilter().and("traceId", traceIdOrTraceparent);
+    }
+
     public static RequestFilter path(String prefix) {
         return new RequestFilter().and("pathPrefix", prefix);
     }
@@ -40,6 +45,10 @@ public final class RequestFilter {
 
     public RequestFilter withCorrelation(String v) {
         return and("correlation", v);
+    }
+
+    public RequestFilter withTraceId(String v) {
+        return and("traceId", v);
     }
 
     public RequestFilter withBodyContaining(String v) {

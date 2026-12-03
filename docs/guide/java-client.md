@@ -142,11 +142,11 @@ fastmock.createStub(json.readTree("""
 | `void clearRequests()` | `DELETE /requests` | |
 
 `RequestFilter` builds the query of `/requests`: `RequestFilter.all()`, `.path(prefix)`, `.source(s)`,
-`.correlation(c)`, and `.withMethod`, `.withPathPrefix`, `.withCorrelation`, `.withBodyContaining`,
-`.withSource`, `.matched(boolean)`, `.since(Instant)`, `.limit(int)`.
+`.correlation(c)`, `.traceId(t)` (a trace id or a `traceparent` value), and `.withMethod`, `.withPathPrefix`, `.withCorrelation`, `.withBodyContaining`,
+`.withSource`, `.withTraceId`, `.matched(boolean)`, `.since(Instant)`, `.limit(int)`.
 
 `RecordedRequest` is a record with `id`, `at`, `source`, `method`, `path`, `query`, `headers`, `body`, `status`,
-`responseBody`, `stubId`, `correlation`, `matched`, `durationMs`, `traceId`, and `json()` to parse the body.
+`responseBody`, `stubId`, `correlation`, `matched`, `durationMs`, `traceId`, `fault` (a `JsonNode`, null when nothing was injected), and `json()` to parse the body.
 
 A failed `verifyExactly` reads like this:
 
