@@ -1,6 +1,10 @@
 # Release notes
 
-## Unreleased
+## 0.1.0-rc.1
+
+Published as `franshub/fastmock:0.1.0-rc.1` and `franshub/fastmock-operator:0.1.0-rc.1` for `linux/amd64` and
+`linux/arm64`. Helm charts: `fastmock` 0.4.0 and `fastmock-operator` 0.3.0. This is a release candidate.
+Read the [Helm upgrade notes](operations/helm.md#upgrade-notes) before you upgrade.
 
 ### New
 

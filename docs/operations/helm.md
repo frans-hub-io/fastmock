@@ -734,6 +734,16 @@ start-up: after rotating it, `kubectl rollout restart deploy/<fullname>`.
   in `postgres` mode and a restricted Valkey ACL user, add the channel rule `&<prefix>mail:events:*` and
   `+publish +psubscribe`; otherwise the pods stop at start-up. With per-table grants, grant the new tables before
   upgrading.
+- **FastMock 0.1.0-rc.1** (charts `fastmock` 0.4.0 and `fastmock-operator` 0.3.0): one migration adds the columns
+  `fm_outbox.templated_host` and `fm_outbox.hops`; with per-table grants, allow it before upgrading (older replicas
+  keep working during a rolling update). Callbacks whose host comes from a template need their hosts in
+  `callbacks.allowedHosts` (`FASTMOCK_CALLBACK_ALLOWED_HOSTS`) to reach private addresses. Spaces of the access
+  file can list `egress` and `stubSecrets`; spaces without them behave as before. The `fastmock` chart validates
+  both in `values.schema.json`. The `fastmock-operator` chart has `rbac.scope` (`cluster` or `namespace`) and
+  `watchNamespaces`; the default keeps the ClusterRole, and its ServiceAccount rule also grants `get`. Apply the new CRDs
+  after upgrading the operator chart ([Operator](operator.md#upgrading)). The images are based on
+  `gcr.io/distroless/static-debian13:nonroot` with static binaries, so images built `FROM` them that add
+  dynamically linked programs need another base. See the [release notes](../release-notes.md#010-rc1).
 - **FastMock 0.1.0-dev16** (same chart versions): two migrations add `fm_journal.fault` and an index on
   `trace_id` (built concurrently); with per-table grants, allow them before upgrading. See the
   [release notes](../release-notes.md#010-dev16).
