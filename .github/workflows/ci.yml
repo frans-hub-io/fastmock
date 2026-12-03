@@ -163,6 +163,20 @@ jobs:
             grep -E '^franshub-' Cargo.toml
             exit 1
           fi
+          rev=$(grep -E '^franshub-[a-z-]+ = ' Cargo.toml | grep -oE '[0-9a-f]{40}' | head -n 1)
+          source="git+https://github.com/frans-hub-io/franshub-platform?rev=$rev#$rev"
+          bad=$(awk -v want="$source" '/^\[\[package\]\]/ { name = "" } /^name = "franshub-/ { name = $3 } /^source = / && name != "" { s = $3; gsub(/"/, "", s); if (s != want) print name, s; name = "" } /^$/ && name != "" { print name, "no source"; name = "" } END { if (name != "") print name, "no source" }' Cargo.lock)
+          locked=$(grep -cE '^name = "franshub-' Cargo.lock)
+          if [ -n "$bad" ] || [ "$locked" -lt "$crates" ]; then
+            echo "::error::Cargo.lock must take every franshub-* package from the franshub-platform repository at $rev"
+            echo "$bad"
+            exit 1
+          fi
+          if grep -HnE '^franshub-' crates/*/Cargo.toml | grep -vE '^[^:]+:[0-9]+:franshub-[a-z-]+\.workspace = true$' \
+            || grep -qsE '^\[patch' Cargo.toml .cargo/config.toml .cargo/config; then
+            echo "::error::platform crates come only from the workspace dependencies, without [patch] sections"
+            exit 1
+          fi
       - if: matrix.lint
         run: cargo fmt --all -- --check
       - if: matrix.lint

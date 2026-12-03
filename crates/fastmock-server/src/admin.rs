@@ -2914,9 +2914,11 @@ pub async fn json_errors(req: axum::extract::Request, next: middleware::Next) ->
     out
 }
 
-/// The platform's security headers (`nosniff`, `DENY` framing, `no-referrer`, a same-origin opener
-/// policy and `default-src 'none'; frame-ancestors 'none'` unless the handler set its own CSP), plus
-/// `Cache-Control: no-store` for responses that set no caching.
+/// The platform's security headers (a same-origin opener policy and `default-src 'none';
+/// frame-ancestors 'none'` unless the handler set its own CSP), plus `Cache-Control: no-store` for
+/// responses that set no caching. `nosniff`, `DENY` framing and `no-referrer` replace whatever a
+/// handler (or a plugin's admin router) set, as in earlier versions: the platform only adds them
+/// when absent.
 async fn security_headers(req: axum::extract::Request, next: middleware::Next) -> Response {
     static HEADERS: std::sync::LazyLock<std::sync::Arc<franshub_http::SecurityHeaders>> =
         std::sync::LazyLock::new(|| std::sync::Arc::new(franshub_http::SecurityHeaders::default()));
@@ -2926,6 +2928,15 @@ async fn security_headers(req: axum::extract::Request, next: middleware::Next) -
     if !h.contains_key(header::CACHE_CONTROL) {
         h.insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
     }
+    h.insert(
+        header::X_CONTENT_TYPE_OPTIONS,
+        HeaderValue::from_static("nosniff"),
+    );
+    h.insert(header::X_FRAME_OPTIONS, HeaderValue::from_static("DENY"));
+    h.insert(
+        header::REFERRER_POLICY,
+        HeaderValue::from_static("no-referrer"),
+    );
     resp
 }
 
@@ -3022,4 +3033,55 @@ async fn metrics_handler(
     }
     body.push_str(&franshub_observe::process::render());
     ([(header::CONTENT_TYPE, "text/plain; version=0.0.4")], body)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use tower::ServiceExt;
+
+    #[tokio::test]
+    async fn security_headers_replace_weaker_handler_values() {
+        async fn handler(req: axum::extract::Request) -> Response {
+            if req.uri().path() == "/weak" {
+                (
+                    [
+                        (header::X_FRAME_OPTIONS, "ALLOWALL"),
+                        (header::REFERRER_POLICY, "unsafe-url"),
+                        (header::X_CONTENT_TYPE_OPTIONS, "none"),
+                    ],
+                    "x",
+                )
+                    .into_response()
+            } else {
+                "x".into_response()
+            }
+        }
+        let app = Router::new()
+            .fallback(handler)
+            .layer(middleware::from_fn(security_headers));
+        for path in ["/weak", "/plain"] {
+            let r = app
+                .clone()
+                .oneshot(
+                    axum::http::Request::get(path)
+                        .body(axum::body::Body::empty())
+                        .unwrap(),
+                )
+                .await
+                .unwrap();
+            let h = r.headers();
+            assert_eq!(h[header::X_FRAME_OPTIONS], "DENY", "{path}");
+            assert_eq!(h[header::REFERRER_POLICY], "no-referrer", "{path}");
+            assert_eq!(h[header::X_CONTENT_TYPE_OPTIONS], "nosniff", "{path}");
+            assert_eq!(h[header::CACHE_CONTROL], "no-store", "{path}");
+            assert_eq!(h["cross-origin-opener-policy"], "same-origin", "{path}");
+            assert_eq!(
+                h[header::CONTENT_SECURITY_POLICY],
+                "default-src 'none'; frame-ancestors 'none'",
+                "{path}"
+            );
+            assert_eq!(h.get_all(header::X_FRAME_OPTIONS).iter().count(), 1);
+        }
+    }
 }
