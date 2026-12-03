@@ -1368,7 +1368,7 @@ dependencies = [
 
 [[package]]
 name = "fastmock-brokers"
-version = "0.1.0-dev15"
+version = "0.1.0-dev16"
 dependencies = [
  "anyhow",
  "bytes",
@@ -1391,7 +1391,7 @@ dependencies = [
 
 [[package]]
 name = "fastmock-core"
-version = "0.1.0-dev15"
+version = "0.1.0-dev16"
 dependencies = [
  "anyhow",
  "async-trait",
@@ -1423,7 +1423,7 @@ dependencies = [
 
 [[package]]
 name = "fastmock-kafka"
-version = "0.1.0-dev15"
+version = "0.1.0-dev16"
 dependencies = [
  "anyhow",
  "apache-avro",
@@ -1443,7 +1443,7 @@ dependencies = [
 
 [[package]]
 name = "fastmock-mail"
-version = "0.1.0-dev15"
+version = "0.1.0-dev16"
 dependencies = [
  "aho-corasick",
  "anyhow",
@@ -1480,7 +1480,7 @@ dependencies = [
 
 [[package]]
 name = "fastmock-operator"
-version = "0.1.0-dev15"
+version = "0.1.0-dev16"
 dependencies = [
  "anyhow",
  "axum",
@@ -1507,7 +1507,7 @@ dependencies = [
 
 [[package]]
 name = "fastmock-server"
-version = "0.1.0-dev15"
+version = "0.1.0-dev16"
 dependencies = [
  "anyhow",
  "apache-avro",
@@ -1579,7 +1579,7 @@ dependencies = [
 
 [[package]]
 name = "fastmock-store"
-version = "0.1.0-dev15"
+version = "0.1.0-dev16"
 dependencies = [
  "anyhow",
  "async-trait",
