@@ -234,8 +234,9 @@ inline or third-party scripts) and renders data as text, never as HTML. Publish 
 
 ## Egress policy
 
-Everything FastMock sends on behalf of stubs (callbacks, proxy stubs, recording) goes through one HTTP client, and
-proxied gRPC calls through an HTTP/2 client with the same rules:
+Everything FastMock sends on behalf of stubs (callbacks, proxy stubs, recording, contract tests, mail provider
+webhooks) goes through HTTP clients with the same rules, and proxied gRPC calls through an HTTP/2 client with the
+same rules:
 
 - schemes `http` and `https` only; user names and passwords in URLs are refused;
 - redirects are never followed; proxy settings from the environment are ignored;
@@ -245,13 +246,21 @@ proxied gRPC calls through an HTTP/2 client with the same rules:
   link-local (cloud metadata endpoints), unspecified and multicast addresses; IPv4 addresses embedded in IPv6 are
   checked as IPv4. The check runs on every resolved address inside the DNS resolver, so the address that is
   checked is the address that is connected to.
+- a callback whose scheme, host or port comes from a template (for example `{{request.json.callbackUrl}}`) may
+  reach private, shared, loopback and link-local addresses (`10.0.0.0/8`, `172.16.0.0/12`, `192.168.0.0/16`,
+  `100.64.0.0/10`, `127.0.0.0/8`, `169.254.0.0/16`, `fc00::/7`, `fe80::/10`, `::1`, and the same ranges embedded
+  in IPv6) only when its host is listed in `FASTMOCK_CALLBACK_ALLOWED_HOSTS`. The check runs on the resolved
+  address at connection time, like the denied ranges. Callback URLs written out in the stub are not affected;
+- a space of the access file can have an [egress list](access-control.md#egress-lists): calls made for its stubs
+  (proxy stubs, callbacks, contract tests, mail provider webhooks) must match it as well as the server-wide rules;
 - gRPC upstreams get FastMock's client certificate (`FASTMOCK_GRPC_PROXY_CLIENT_CERT_FILE`) only when their
   `host:port` is in `FASTMOCK_GRPC_PROXY_CLIENT_CERT_HOSTS`, and only through proxy stubs of the global area (which
   need `stubs:write` granted globally) and recordings; stubs of spaces cannot target these upstreams. A proxy stub
   to such an upstream makes it reachable, as FastMock, by every client that reaches the data plane, so list only
   upstreams meant for that and keep the data plane on a test network.
-- Proxied calls carry `x-fastmock-proxy-hops`; a request that already went through 3 FastMock proxies is not
-  forwarded again, and gRPC calls are never proxied to FastMock's own listeners.
+- Proxied calls and callbacks carry the hop counter `x-fastmock-proxy-hops`; a request that already went through 3
+  FastMock hops is not forwarded again and schedules no callbacks (they are recorded as failed with
+  `callback loop`), and gRPC calls are never proxied to FastMock's own listeners.
 - gRPC upstreams receive request data only after they answered with an HTTP/2 SETTINGS frame (and, over TLS,
   negotiated ALPN `h2`). Add the cluster's pod and Service ranges to `FASTMOCK_CALLBACK_DENIED_CIDRS` when stubs
   should not reach in-cluster services at all.
@@ -268,9 +277,11 @@ external receivers.
 - Secrets come from files in `FASTMOCK_SECRETS_DIR` (a mounted Secret) or `FASTMOCK_SECRET_<NAME>` variables.
   Names are validated, so a secret reference cannot read other files.
 - Stubs can use a secret only for HMAC signatures of callbacks, only by name, and only if the name is listed in
-  `FASTMOCK_STUB_SECRETS`. Templates cannot read secrets at all.
+  `FASTMOCK_STUB_SECRETS`. Templates cannot read secrets at all. The `stubSecrets` list of a space in the access
+  file binds secrets to spaces: a secret that some space lists is available only to the spaces that list it and
+  to global stubs ([Access control: spaces](access-control.md#spaces)).
 - Contract tests can send a secret as a header value only if it is listed in `FASTMOCK_CONTRACT_SECRETS`, only to
-  the hosts bound to it there, never to FastMock's own listeners, and only in runs started by a principal that
+  the targets bound to it there (host, and scheme and port when the binding names them), never to FastMock's own listeners, and only in runs started by a principal that
 holds `contracts:secrets` globally (the built-in `admin` role bound globally, or a custom role in a global
 binding). A name
   cannot be both a stub secret and a contract secret, so HMAC keys never leave the server. Values of contract

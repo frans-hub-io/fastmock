@@ -65,20 +65,17 @@ pub struct GrpcProxy {
 
 /// Proxy hops a gRPC call may already have made (`x-fastmock-proxy-hops`); a call with more is not
 /// proxied again, which ends loops between FastMock instances.
-pub const MAX_PROXY_HOPS: u32 = 3;
-/// The header FastMock sets on proxied calls with the number of FastMock proxies the call went through.
-pub const HOPS_HEADER: &str = "x-fastmock-proxy-hops";
+pub const MAX_PROXY_HOPS: u32 = fastmock_core::outbound::MAX_HOPS;
+/// The header FastMock sets on proxied calls and callbacks with the number of FastMock hops.
+pub const HOPS_HEADER: &str = fastmock_core::outbound::HOPS_HEADER;
 
-/// The proxy hops a request has made, from [`HOPS_HEADER`] (unparsable values count as the maximum).
+/// The hops a request has made, from [`HOPS_HEADER`] (unparsable values count as the maximum).
 pub fn hops(headers: &HeaderMap) -> u32 {
-    match headers.get(HOPS_HEADER) {
-        None => 0,
-        Some(v) => v
-            .to_str()
-            .ok()
-            .and_then(|s| s.trim().parse::<u32>().ok())
-            .unwrap_or(MAX_PROXY_HOPS),
-    }
+    fastmock_core::outbound::hops_from(
+        headers
+            .get(HOPS_HEADER)
+            .map(|v| v.to_str().unwrap_or("invalid")),
+    )
 }
 
 /// The upstreams (`host:port`) that get FastMock's gRPC client certificate
@@ -271,20 +268,14 @@ impl GrpcProxy {
         .map_err(|_| format!("resolving {host} timed out"))?
         .map_err(|e| format!("resolving {host} failed: {e}"))?
         .collect();
-        let allowed: Vec<SocketAddr> = addrs
-            .into_iter()
-            .filter(|a| policy.ip_allowed(a.ip()))
-            .collect();
+        let allowed = policy
+            .filter_addrs(&host, addrs)
+            .map_err(|e| format!("blocked by egress policy: {e}"))?;
         if allowed
             .iter()
             .any(|a| crate::contract::is_own_listener(cfg, *a))
         {
             return Err("proxy loop: the upstream is this FastMock's own listener".into());
-        }
-        if allowed.is_empty() {
-            return Err(format!(
-                "blocked by egress policy: all addresses of {host} are denied by FASTMOCK_CALLBACK_DENIED_CIDRS"
-            ));
         }
         let mut last = String::new();
         let mut tcp = None;
@@ -749,8 +740,10 @@ pub(crate) async fn forward(app: &AppState, c: ProxyCall) -> Response {
         }
         return r;
     };
+    let space = hit.as_ref().and_then(|h| h.space.clone());
+    let policy = app.egress.policy(space.as_deref(), false);
     let url = match crate::proxy::target_url(&def, &path, None).and_then(|u| {
-        app.policy
+        policy
             .check_url(&u)
             .map(|()| u)
             .map_err(|e| format!("blocked by egress policy: {e}"))
@@ -777,11 +770,7 @@ pub(crate) async fn forward(app: &AppState, c: ProxyCall) -> Response {
         return r;
     }
     let cert = hit.as_ref().is_none_or(|h| h.space.is_none());
-    let mut sender = match app
-        .grpc_proxy
-        .connect(&app.cfg, &app.policy, &url, cert)
-        .await
-    {
+    let mut sender = match app.grpc_proxy.connect(&app.cfg, &policy, &url, cert).await {
         Ok(s) => s,
         Err(e) => return unavailable(protocol, req_ct, &log, hit, &path, &e),
     };

@@ -1,6 +1,29 @@
 {{- $name := printf "%s-fastmock-operator" .Release.Name | trunc 63 | trimSuffix "-" -}}
-{{- $ns := .Values.watchNamespace -}}
-{{- $roleKind := ternary "Role" "ClusterRole" (ne $ns "") -}}
+{{- $scope := (.Values.rbac | default dict).scope | default "cluster" -}}
+{{- if not (has $scope (list "cluster" "namespace")) -}}
+{{- fail (printf "rbac.scope must be cluster or namespace, got %q" $scope) -}}
+{{- end -}}
+{{- $namespaces := list -}}
+{{- if .Values.watchNamespace -}}
+{{- if .Values.watchNamespaces -}}
+{{- fail "set either watchNamespace or watchNamespaces, not both" -}}
+{{- end -}}
+{{- $namespaces = list .Values.watchNamespace -}}
+{{- else if .Values.watchNamespaces -}}
+{{- if ne $scope "namespace" -}}
+{{- fail "watchNamespaces needs rbac.scope=namespace" -}}
+{{- end -}}
+{{- $namespaces = .Values.watchNamespaces -}}
+{{- else if eq $scope "namespace" -}}
+{{- $namespaces = list .Release.Namespace -}}
+{{- end -}}
+{{- if gt (len $namespaces) 1 -}}
+{{- fail "the operator watches a single namespace: list one entry in watchNamespaces" -}}
+{{- end -}}
+{{- $namespaced := ne (len $namespaces) 0 -}}
+{{- $ns := ternary (first $namespaces) "" $namespaced -}}
+{{- $targets := ternary $namespaces (list "") $namespaced -}}
+{{- $roleKind := ternary "Role" "ClusterRole" $namespaced -}}
 apiVersion: v1
 kind: ServiceAccount
 metadata:
@@ -9,17 +32,18 @@ metadata:
     app.kubernetes.io/name: fastmock-operator
     app.kubernetes.io/instance: {{ .Release.Name }}
 automountServiceAccountToken: true
+{{- range $target := $targets }}
 ---
 apiVersion: rbac.authorization.k8s.io/v1
 kind: {{ $roleKind }}
 metadata:
   name: {{ $name }}
-  {{- if $ns }}
-  namespace: {{ $ns }}
+  {{- if $target }}
+  namespace: {{ $target }}
   {{- end }}
   labels:
     app.kubernetes.io/name: fastmock-operator
-    app.kubernetes.io/instance: {{ .Release.Name }}
+    app.kubernetes.io/instance: {{ $.Release.Name }}
 rules:
   - apiGroups: ["fastmock.franshub.io"]
     resources: ["fastmocks"]
@@ -59,12 +83,12 @@ apiVersion: rbac.authorization.k8s.io/v1
 kind: {{ $roleKind }}Binding
 metadata:
   name: {{ $name }}
-  {{- if $ns }}
-  namespace: {{ $ns }}
+  {{- if $target }}
+  namespace: {{ $target }}
   {{- end }}
   labels:
     app.kubernetes.io/name: fastmock-operator
-    app.kubernetes.io/instance: {{ .Release.Name }}
+    app.kubernetes.io/instance: {{ $.Release.Name }}
 roleRef:
   apiGroup: rbac.authorization.k8s.io
   kind: {{ $roleKind }}
@@ -72,7 +96,8 @@ roleRef:
 subjects:
   - kind: ServiceAccount
     name: {{ $name }}
-    namespace: {{ .Release.Namespace }}
+    namespace: {{ $.Release.Namespace }}
+{{- end }}
 ---
 apiVersion: apps/v1
 kind: Deployment

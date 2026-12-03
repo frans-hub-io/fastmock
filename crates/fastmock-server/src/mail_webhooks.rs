@@ -1630,10 +1630,7 @@ mod tests {
     use super::*;
 
     fn policy() -> EgressPolicy {
-        EgressPolicy {
-            allowed_hosts: vec![],
-            denied: vec!["169.254.0.0/16".parse().unwrap()],
-        }
+        EgressPolicy::new(vec![], vec!["169.254.0.0/16".parse().unwrap()])
     }
 
     fn input(v: Value) -> MailWebhooksBody {

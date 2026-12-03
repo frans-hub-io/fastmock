@@ -1,0 +1,158 @@
+suite: operator rbac scope
+templates:
+  - templates/operator.yaml
+release:
+  name: fm
+  namespace: ops
+tests:
+  - it: grants a ClusterRole and ClusterRoleBinding by default
+    documentIndex: 1
+    asserts:
+      - isKind:
+          of: ClusterRole
+      - notExists:
+          path: metadata.namespace
+      - contains:
+          path: rules
+          content:
+            apiGroups: [""]
+            resources: ["secrets"]
+            verbs: ["get", "create", "patch"]
+
+  - it: binds the ClusterRole to the operator ServiceAccount
+    documentIndex: 2
+    asserts:
+      - isKind:
+          of: ClusterRoleBinding
+      - equal:
+          path: roleRef.kind
+          value: ClusterRole
+      - equal:
+          path: subjects[0].namespace
+          value: ops
+
+  - it: watches all namespaces by default
+    documentIndex: 3
+    asserts:
+      - equal:
+          path: spec.template.spec.containers[0].env[1].name
+          value: FASTMOCK_OPERATOR_NAMESPACE
+      - equal:
+          path: spec.template.spec.containers[0].env[1].value
+          value: ""
+
+  - it: renders a Role and RoleBinding in the release namespace in namespace mode
+    set:
+      rbac.scope: namespace
+    asserts:
+      - hasDocuments:
+          count: 5
+      - isKind:
+          of: Role
+        documentIndex: 1
+      - equal:
+          path: metadata.namespace
+          value: ops
+        documentIndex: 1
+      - contains:
+          path: rules
+          content:
+            apiGroups: [""]
+            resources: ["secrets"]
+            verbs: ["get", "create", "patch"]
+        documentIndex: 1
+      - isKind:
+          of: RoleBinding
+        documentIndex: 2
+      - equal:
+          path: metadata.namespace
+          value: ops
+        documentIndex: 2
+      - equal:
+          path: roleRef.kind
+          value: Role
+        documentIndex: 2
+      - equal:
+          path: spec.template.spec.containers[0].env[1].value
+          value: ops
+        documentIndex: 3
+
+  - it: renders no ClusterRole or ClusterRoleBinding in namespace mode
+    set:
+      rbac.scope: namespace
+    asserts:
+      - not: true
+        isKind:
+          of: ClusterRole
+        documentIndex: 1
+      - not: true
+        isKind:
+          of: ClusterRoleBinding
+        documentIndex: 2
+      - notFailedTemplate: {}
+
+  - it: renders the Role in the listed namespace
+    set:
+      rbac.scope: namespace
+      watchNamespaces: [mocks]
+    asserts:
+      - isKind:
+          of: Role
+        documentIndex: 1
+      - equal:
+          path: metadata.namespace
+          value: mocks
+        documentIndex: 1
+      - equal:
+          path: metadata.namespace
+          value: mocks
+        documentIndex: 2
+      - equal:
+          path: subjects[0].namespace
+          value: ops
+        documentIndex: 2
+      - equal:
+          path: spec.template.spec.containers[0].env[1].value
+          value: mocks
+        documentIndex: 3
+
+  - it: keeps watchNamespace working as a single namespace Role
+    set:
+      watchNamespace: legacy
+    asserts:
+      - isKind:
+          of: Role
+        documentIndex: 1
+      - equal:
+          path: metadata.namespace
+          value: legacy
+        documentIndex: 1
+
+  - it: rejects an unknown scope
+    set:
+      rbac.scope: everywhere
+    asserts:
+      - failedTemplate: {}
+
+  - it: rejects watchNamespaces in cluster scope
+    set:
+      watchNamespaces: [mocks]
+    asserts:
+      - failedTemplate:
+          errorMessage: watchNamespaces needs rbac.scope=namespace
+
+  - it: rejects watchNamespace together with watchNamespaces
+    set:
+      rbac.scope: namespace
+      watchNamespace: a
+      watchNamespaces: [b]
+    asserts:
+      - failedTemplate:
+          errorMessage: set either watchNamespace or watchNamespaces, not both
+
+  - it: rejects more than one watched namespace
+    set:
+      rbac.scope: namespace
+      watchNamespaces: [a, b]
+    asserts:
+      - failedTemplate: {}

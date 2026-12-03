@@ -1,6 +1,6 @@
 ARG NODE_IMAGE=docker.io/library/node:22.23.5-alpine3.24
 ARG RUST_IMAGE=docker.io/library/rust:1.100.0-slim-trixie
-ARG RUNTIME_IMAGE=gcr.io/distroless/cc-debian13:nonroot
+ARG RUNTIME_IMAGE=gcr.io/distroless/static-debian13:nonroot
 
 FROM --platform=$BUILDPLATFORM ${NODE_IMAGE} AS ui
 ENV SCARF_ANALYTICS=false \
@@ -14,6 +14,12 @@ COPY ui/ ./
 RUN npm run build
 
 FROM ${RUST_IMAGE} AS build
+ARG CARGO_AUDITABLE_VERSION=0.7.8
+RUN apt-get update \
+ && apt-get install -y --no-install-recommends musl-tools \
+ && rm -rf /var/lib/apt/lists/* \
+ && rustup target add "$(uname -m)-unknown-linux-musl" \
+ && cargo install --locked "cargo-auditable@${CARGO_AUDITABLE_VERSION}"
 WORKDIR /src
 COPY Cargo.toml Cargo.lock ./
 COPY crates ./crates
@@ -21,10 +27,12 @@ COPY --from=ui /src/ui/dist ./ui/dist
 ENV CARGO_INCREMENTAL=0 \
     CARGO_PROFILE_RELEASE_DEBUG=0 \
     CARGO_TERM_COLOR=never \
-    RUSTFLAGS="--remap-path-prefix=/usr/local/cargo=/cargo --remap-path-prefix=/usr/local/rustup=/rustup --remap-path-prefix=/src=/build"
-RUN cargo build --release --locked -p fastmock-server --bin fastmock -p fastmock-operator --bin fastmock-operator \
- && install -D -m 0755 target/release/fastmock /out/server/usr/local/bin/fastmock \
- && install -D -m 0755 target/release/fastmock-operator /out/operator/usr/local/bin/fastmock-operator
+    TARGET_CC=musl-gcc \
+    RUSTFLAGS="--remap-path-prefix=/usr/local/cargo=/cargo --remap-path-prefix=/usr/local/rustup=/rustup --remap-path-prefix=/src=/build -C target-feature=+crt-static"
+RUN target="$(uname -m)-unknown-linux-musl" \
+ && cargo auditable build --release --locked --target "$target" -p fastmock-server --bin fastmock -p fastmock-operator --bin fastmock-operator \
+ && install -D -m 0755 "target/$target/release/fastmock" /out/server/usr/local/bin/fastmock \
+ && install -D -m 0755 "target/$target/release/fastmock-operator" /out/operator/usr/local/bin/fastmock-operator
 
 FROM ${RUNTIME_IMAGE} AS operator
 ARG VERSION=0.1.0-dev16

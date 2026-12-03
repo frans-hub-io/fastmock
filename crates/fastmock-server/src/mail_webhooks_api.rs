@@ -91,7 +91,8 @@ pub async fn put_webhooks(
     let body: MailWebhooksBody =
         serde_json::from_value(body).map_err(|e| bad(format!("invalid mail webhooks: {e}")))?;
     let old = mail_webhooks::load(&app.stores, area.as_deref()).await?;
-    let stored = mail_webhooks::merge(&old, body, &app.policy, sealer(&app)?).map_err(bad)?;
+    let policy = app.egress.policy(area.as_deref(), false);
+    let stored = mail_webhooks::merge(&old, body, &policy, sealer(&app)?).map_err(bad)?;
     mail_webhooks::save(&app.stores, area.as_deref(), &stored).await?;
     audit_event_in(
         &app,

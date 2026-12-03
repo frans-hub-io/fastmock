@@ -10,6 +10,8 @@ tokio::task_local! {
     pub static TRACEPARENT: Option<String>;
     /// The space of the stub or of the owned path the current data-plane request belongs to.
     pub static SPACE: Option<String>;
+    /// The FastMock hops of the current data-plane request (`x-fastmock-proxy-hops`).
+    pub static HOPS: u32;
 }
 
 pub fn current_traceparent() -> Option<String> {
@@ -18,6 +20,10 @@ pub fn current_traceparent() -> Option<String> {
 
 pub fn current_space() -> Option<String> {
     SPACE.try_with(|s| s.clone()).ok().flatten()
+}
+
+pub fn current_hops() -> u32 {
+    HOPS.try_with(|h| *h).unwrap_or(0)
 }
 
 #[derive(Clone, Debug)]
@@ -84,12 +90,30 @@ pub struct PluginContext {
 }
 
 impl PluginContext {
+    /// Stores a callback in the outbox. Its URL is treated as taken from the request (`templated_host`):
+    /// private addresses are reachable only for hosts in `FASTMOCK_CALLBACK_ALLOWED_HOSTS`. Use
+    /// [`Self::schedule_static_callback`] for URLs that come from the plugin's settings.
     pub async fn schedule_callback(&self, mut job: CallbackJob) -> anyhow::Result<()> {
+        job.templated_host = true;
+        self.schedule_static_callback(job).await
+    }
+
+    /// Stores a callback whose URL comes from the plugin's own settings, not from the request.
+    pub async fn schedule_static_callback(&self, mut job: CallbackJob) -> anyhow::Result<()> {
         if job.traceparent.is_none() {
             job.traceparent = current_traceparent();
         }
         if job.space.is_none() {
             job.space = current_space();
+        }
+        let hops = current_hops();
+        job.hops = hops.saturating_add(1);
+        if hops >= crate::outbound::MAX_HOPS {
+            job.status = crate::model::CallbackStatus::Failed;
+            job.last_error = Some(format!(
+                "callback could not be built: callback loop: the request that triggered it already went through {hops} FastMock hops ({})",
+                crate::outbound::HOPS_HEADER
+            ));
         }
         self.stores.outbox.enqueue(&job).await
     }
@@ -161,6 +185,57 @@ mod tests {
                 ),
                 ("http://198.51.100.1/out".to_string(), None)
             ]
+        );
+    }
+
+    #[tokio::test]
+    async fn plugin_callbacks_are_request_derived_and_count_hops() {
+        let stores = crate::memory::memory_stores(10);
+        let ctx = PluginContext {
+            name: "t".into(),
+            stores: stores.clone(),
+            settings: PluginSettings::default(),
+            templates: Arc::new(Templates::new()),
+            secrets: Arc::new(crate::storage::NoSecrets),
+        };
+        let job = |url: &str| {
+            CallbackJob::new(
+                "t",
+                url.to_string(),
+                "POST".into(),
+                BTreeMap::new(),
+                String::new(),
+                chrono::Utc::now(),
+                1,
+            )
+        };
+        ctx.schedule_callback(job("http://198.51.100.1/a"))
+            .await
+            .unwrap();
+        HOPS.scope(
+            1,
+            ctx.schedule_static_callback(job("http://198.51.100.1/b")),
+        )
+        .await
+        .unwrap();
+        HOPS.scope(3, ctx.schedule_callback(job("http://198.51.100.1/c")))
+            .await
+            .unwrap();
+        let mut jobs = stores
+            .outbox
+            .list(&crate::CallbackFilter::default())
+            .await
+            .unwrap();
+        jobs.sort_by(|a, b| a.url.cmp(&b.url));
+        assert!(jobs[0].templated_host && jobs[0].hops == 1);
+        assert!(!jobs[1].templated_host && jobs[1].hops == 2);
+        assert_eq!(jobs[2].status, crate::model::CallbackStatus::Failed);
+        assert!(
+            jobs[2]
+                .last_error
+                .as_deref()
+                .unwrap()
+                .contains("callback loop")
         );
     }
 }

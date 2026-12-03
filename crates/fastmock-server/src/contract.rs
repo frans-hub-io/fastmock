@@ -575,6 +575,8 @@ fn header_ok(name: &str, value: &str) -> bool {
 
 struct RunInput {
     target: Option<reqwest::Url>,
+    /// The egress policy of the run's space.
+    policy: std::sync::Arc<crate::outbox::EgressPolicy>,
     client: reqwest::Client,
     headers: Vec<(String, String)>,
     secret_headers: Vec<(String, String)>,
@@ -641,7 +643,7 @@ async fn run_http_case(app: &AppState, input: &RunInput, case: &HttpCase) -> Ope
             .as_ref()
             .map(|(ct, b)| app.redactor.body(b, Some(ct.as_str()), MAX_EXCERPT_BYTES)),
     });
-    if let Err(e) = app.policy.check_url(&url) {
+    if let Err(e) = input.policy.check_url(&url) {
         result
             .errors
             .push(format!("the target is not allowed: {e}"));
@@ -1070,6 +1072,17 @@ pub fn contract_topic_allowed(allowed: &[String], topic: &str) -> bool {
     })
 }
 
+/// The URL matches a target a contract secret is bound to (`FASTMOCK_CONTRACT_SECRETS`): the host, and
+/// the scheme and port when the target names them.
+pub fn bound_target_matches(pattern: &str, url: &reqwest::Url) -> bool {
+    let Some((scheme, host, port)) = crate::config::split_secret_target(pattern) else {
+        return false;
+    };
+    scheme.is_none_or(|s| s == url.scheme())
+        && port.is_none_or(|p| url.port_or_known_default() == Some(p))
+        && bound_host_matches(host, url.host_str().unwrap_or(""))
+}
+
 pub fn bound_host_matches(pattern: &str, host: &str) -> bool {
     let host = host
         .trim_start_matches('[')
@@ -1104,7 +1117,11 @@ pub fn is_own_listener(cfg: &crate::config::Config, addr: SocketAddr) -> bool {
         || std::net::UdpSocket::bind(SocketAddr::new(ip, 0)).is_ok()
 }
 
-async fn pinned_client(app: &AppState, url: &reqwest::Url) -> ApiResult<reqwest::Client> {
+async fn pinned_client(
+    app: &AppState,
+    policy: &std::sync::Arc<crate::outbox::EgressPolicy>,
+    url: &reqwest::Url,
+) -> ApiResult<reqwest::Client> {
     let port = url
         .port_or_known_default()
         .ok_or_else(|| bad("targetUrl has no port"))?;
@@ -1124,15 +1141,15 @@ async fn pinned_client(app: &AppState, url: &reqwest::Url) -> ApiResult<reqwest:
             (Some(host.to_string()), found)
         }
     };
-    let allowed: Vec<SocketAddr> = addrs
-        .into_iter()
-        .filter(|a| app.policy.ip_allowed(a.ip()))
-        .collect();
-    if allowed.is_empty() {
-        return Err(bad(
-            "targetUrl: all addresses of the host are denied by FASTMOCK_CALLBACK_DENIED_CIDRS",
-        ));
-    }
+    let check_host = domain.as_deref().unwrap_or(literal);
+    let allowed = policy.filter_addrs(check_host, addrs).map_err(|e| {
+        bad(if e.starts_with("all addresses of") {
+            "targetUrl: all addresses of the host are denied by FASTMOCK_CALLBACK_DENIED_CIDRS"
+                .to_string()
+        } else {
+            format!("targetUrl: {e}")
+        })
+    })?;
     if allowed.iter().any(|a| is_own_listener(&app.cfg, *a)) {
         metrics::counter!("fastmock_contract_tests_rejected_total", "reason" => "self_target")
             .increment(1);
@@ -1141,8 +1158,7 @@ async fn pinned_client(app: &AppState, url: &reqwest::Url) -> ApiResult<reqwest:
         ));
     }
     let roots = crate::outbox::load_outbound_ca(app.cfg.outbound_ca_file.as_deref())?;
-    let mut builder =
-        crate::outbox::client_builder(app.policy.clone(), MAX_RUN_CLIENT_TIMEOUT, &roots);
+    let mut builder = crate::outbox::client_builder(policy.clone(), MAX_RUN_CLIENT_TIMEOUT, &roots);
     if let Some(d) = domain {
         builder = builder.resolve_to_addrs(&d, &allowed);
     }
@@ -1180,7 +1196,11 @@ fn secret_headers(
             .iter()
             .find(|c| &c.name == name)
             .ok_or_else(unknown)?;
-        if !binding.hosts.iter().any(|h| bound_host_matches(h, host)) {
+        if !binding
+            .hosts
+            .iter()
+            .any(|h| bound_target_matches(h, target))
+        {
             metrics::counter!("fastmock_contract_tests_rejected_total", "reason" => "secret_host")
                 .increment(1);
             return Err(bad(format!(
@@ -1335,10 +1355,11 @@ pub async fn start(
         return Err(bad(format!("waitMs must be between 1 and {MAX_WAIT_MS}")));
     }
     let is_async = doc.get("asyncapi").is_some();
+    let policy = app.egress.policy(space.as_deref(), false);
     let target = match &req.target_url {
         Some(t) => {
             let u = reqwest::Url::parse(t).map_err(|e| bad(format!("targetUrl: {e}")))?;
-            app.policy
+            policy
                 .check_url(&u)
                 .map_err(|e| bad(format!("targetUrl: {e}")))?;
             Some(u)
@@ -1347,7 +1368,7 @@ pub async fn start(
         None => return Err(bad("targetUrl is required for OpenAPI contract tests")),
     };
     let client = match &target {
-        Some(u) => pinned_client(&app, u).await?,
+        Some(u) => pinned_client(&app, &policy, u).await?,
         None => app.http.clone(),
     };
     let secret_headers = secret_headers(&app, &req, target.as_ref())?;
@@ -1431,6 +1452,7 @@ pub async fn start(
     .await;
     let input = RunInput {
         target,
+        policy,
         client,
         headers: req.headers.clone().into_iter().collect(),
         secret_headers,
@@ -1741,6 +1763,48 @@ components:
         assert!(!bound_host_matches("*.example.com", "example.com"));
         assert!(bound_host_matches("[::1]", "[::1]"));
         assert!(bound_host_matches("::1", "[::1]"));
+        let url = |u: &str| reqwest::Url::parse(u).unwrap();
+        assert!(bound_target_matches(
+            "api.example.com",
+            &url("http://api.example.com:8080/")
+        ));
+        assert!(bound_target_matches(
+            "https://api.example.com",
+            &url("https://api.example.com/")
+        ));
+        assert!(!bound_target_matches(
+            "https://api.example.com",
+            &url("http://api.example.com:443/")
+        ));
+        assert!(!bound_target_matches(
+            "https://api.example.com",
+            &url("https://api.example.com:8443/")
+        ));
+        assert!(bound_target_matches(
+            "api.example.com:8443",
+            &url("https://api.example.com:8443/")
+        ));
+        assert!(!bound_target_matches(
+            "api.example.com:8443",
+            &url("https://api.example.com/")
+        ));
+        assert!(bound_target_matches(
+            "https://*.example.com:8443",
+            &url("https://a.example.com:8443/x")
+        ));
+        assert!(bound_target_matches(
+            "[::1]:8443",
+            &url("https://[::1]:8443/")
+        ));
+        assert!(!bound_target_matches(
+            "[::1]:8443",
+            &url("https://[::1]:9443/")
+        ));
+        assert!(bound_target_matches("::1", &url("http://[::1]:1/")));
+        assert!(!bound_target_matches(
+            "ftp://api.example.com",
+            &url("http://api.example.com/")
+        ));
     }
 
     #[test]

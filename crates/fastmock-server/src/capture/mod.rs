@@ -551,6 +551,8 @@ mod tests {
             hosts: vec![],
             mail_domains: vec![],
             capture: serde_json::from_value(capture).unwrap(),
+            egress: None,
+            stub_secrets: None,
         }
     }
 

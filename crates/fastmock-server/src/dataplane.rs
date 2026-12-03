@@ -8,7 +8,7 @@ use axum::middleware::Next;
 use axum::response::{IntoResponse, Response};
 use bytes::Bytes;
 use chrono::Utc;
-use fastmock_core::plugin::{SPACE, TRACEPARENT};
+use fastmock_core::plugin::{HOPS, SPACE, TRACEPARENT};
 use fastmock_core::{
     CapturedRequest, Correlation, Fault, FaultOrigin, InjectedFault, InjectedFaultKind,
     JournalEntry,
@@ -269,6 +269,7 @@ pub async fn data_plane_middleware(
         None => (None, None),
     };
     let space = app.engine.owner(req.uri().path(), host.as_deref(), port);
+    let hops = crate::grpc_proxy::hops(req.headers());
     let mut chaos_rule = None;
     let mut chaos_fault = None;
     let mut resp = match chaos {
@@ -288,7 +289,10 @@ pub async fn data_plane_middleware(
             SPACE
                 .scope(
                     space,
-                    TRACEPARENT.scope(tp, next.run(req).instrument(span.clone())),
+                    HOPS.scope(
+                        hops,
+                        TRACEPARENT.scope(tp, next.run(req).instrument(span.clone())),
+                    ),
                 )
                 .await
         }
@@ -296,7 +300,10 @@ pub async fn data_plane_middleware(
             SPACE
                 .scope(
                     space,
-                    TRACEPARENT.scope(tp, next.run(req).instrument(span.clone())),
+                    HOPS.scope(
+                        hops,
+                        TRACEPARENT.scope(tp, next.run(req).instrument(span.clone())),
+                    ),
                 )
                 .await
         }
@@ -916,6 +923,7 @@ pub async fn stub_handler(State(app): State<AppState>, req: Request) -> Response
             let def = r.proxy.clone().unwrap();
             let mut resp = match crate::proxy::forward(
                 &app,
+                r.space.as_deref(),
                 &def,
                 parts.method.as_str(),
                 parts.uri.path(),
@@ -949,6 +957,7 @@ pub async fn stub_handler(State(app): State<AppState>, req: Request) -> Response
             };
             match crate::proxy::forward(
                 &app,
+                None,
                 &def,
                 parts.method.as_str(),
                 parts.uri.path(),

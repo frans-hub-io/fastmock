@@ -274,6 +274,7 @@ pub fn ownership_problems<'a>(
 pub fn check_stub(app: &AppState, stub: &Stub) -> Result<(), String> {
     app.engine.validate(stub)?;
     app.grpc_proxy.check_stub(stub)?;
+    check_outbound(app, stub)?;
     if let Some(space) = &stub.space {
         let def = app
             .auth
@@ -281,6 +282,47 @@ pub fn check_stub(app: &AppState, stub: &Stub) -> Result<(), String> {
             .space(space)
             .ok_or_else(|| format!("space {space} not found"))?;
         ownership(def, stub)?;
+    }
+    Ok(())
+}
+
+/// Checks what a stub sends out against the rules of its area: callback signing secrets it may use, and
+/// static proxy and callback URLs against the egress list of its space (templated URLs are checked when
+/// they are sent).
+fn check_outbound(app: &AppState, stub: &Stub) -> Result<(), String> {
+    let space = stub.space.as_deref();
+    for (i, c) in stub.callbacks.iter().enumerate() {
+        if let Some(h) = &c.hmac
+            && let Some(s) = space
+            && app.stub_secrets.allowed.contains(&h.secret_ref)
+            && !app.stub_secrets.available(space, &h.secret_ref)
+        {
+            return Err(format!(
+                "callbacks[{i}].hmac.secretRef: secret `{}` is not available to space {s}; the access file binds it with stubSecrets",
+                h.secret_ref
+            ));
+        }
+    }
+    if app.egress.space(space).is_none() {
+        return Ok(());
+    }
+    let policy = app.egress.policy(space, false);
+    let check = |field: String, raw: &str| -> Result<(), String> {
+        if raw.contains("{{") {
+            return Ok(());
+        }
+        let url = reqwest::Url::parse(raw).map_err(|e| format!("{field}: {e}"))?;
+        policy
+            .check_url(&url)
+            .map_err(|e| format!("{field}: blocked by egress policy: {e}"))
+    };
+    for (i, c) in stub.callbacks.iter().enumerate() {
+        check(format!("callbacks[{i}].url"), &c.url)?;
+    }
+    for r in std::iter::once(&stub.response).chain(stub.responses.iter()) {
+        if let Some(p) = &r.proxy {
+            check("proxy.baseUrl".into(), &p.base_url)?;
+        }
     }
     Ok(())
 }
@@ -319,6 +361,8 @@ mod tests {
             hosts: hosts.iter().map(|s| s.to_string()).collect(),
             mail_domains: vec![],
             capture: Default::default(),
+            egress: None,
+            stub_secrets: None,
         }
     }
 

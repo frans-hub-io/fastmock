@@ -120,8 +120,12 @@ pub fn target_url(def: &ProxyDef, path: &str, query: Option<&str>) -> Result<req
     reqwest::Url::parse(&url).map_err(|e| format!("invalid upstream url: {e}"))
 }
 
+/// Forwards a request to the upstream of `def` for a stub of `space` (`None`: the global area or a
+/// recording), checked against the egress policy of that area.
+#[allow(clippy::too_many_arguments)]
 pub async fn forward(
     app: &AppState,
+    space: Option<&str>,
     def: &ProxyDef,
     method: &str,
     path: &str,
@@ -130,18 +134,19 @@ pub async fn forward(
     body: Bytes,
 ) -> Result<Upstream, String> {
     let hop = crate::grpc_proxy::hops(headers);
-    if hop >= crate::grpc_proxy::MAX_PROXY_HOPS {
+    if hop >= fastmock_core::outbound::MAX_HOPS {
         return Err(format!(
             "proxy loop: the request already went through {hop} FastMock proxies"
         ));
     }
     let parsed = target_url(def, path, query)?;
-    app.policy
+    let (policy, client) = app.egress.client(space, false)?;
+    policy
         .check_url(&parsed)
         .map_err(|e| format!("blocked by egress policy: {e}"))?;
     let m =
         reqwest::Method::from_bytes(method.as_bytes()).map_err(|_| "invalid method".to_string())?;
-    let mut rb = app.http.request(m, parsed).timeout(Duration::from_secs(30));
+    let mut rb = client.request(m, parsed).timeout(Duration::from_secs(30));
     let removed: Vec<String> = def
         .remove_headers
         .iter()
@@ -168,7 +173,10 @@ pub async fn forward(
         .body(body)
         .send()
         .await
-        .map_err(|e| format!("upstream request failed: {e}"))?;
+        .map_err(|e| match crate::outbox::egress_denial(&e) {
+            Some(m) => format!("blocked by egress policy: {m}"),
+            None => format!("upstream request failed: {e}"),
+        })?;
     let status = resp.status().as_u16();
     let hdrs: Vec<(String, String)> = resp
         .headers()

@@ -33,7 +33,13 @@ pub struct AppState {
     pub instance_id: Arc<str>,
     pub ready: Arc<AtomicBool>,
     pub http: reqwest::Client,
+    /// The server-wide egress policy; calls made for a space or to templated destinations use
+    /// `egress`.
     pub policy: Arc<crate::outbox::EgressPolicy>,
+    /// Egress policies and HTTP clients per space egress list and for templated destinations.
+    pub egress: Arc<crate::outbox::Egress>,
+    /// The secrets stubs may sign callbacks with, per space.
+    pub stub_secrets: Arc<StubSecrets>,
     pub chaos: Arc<crate::extras::ChaosCache>,
     pub kafka: Arc<crate::extras::KafkaHub>,
     /// Publishers of stub messages and async mocks: Kafka, MQTT and AMQP.
@@ -56,14 +62,56 @@ pub struct AppState {
     pub mail_sealer: Option<Arc<crate::mail_webhook_secrets::Sealer>>,
 }
 
+/// The secrets stubs may sign callbacks with: those in `FASTMOCK_STUB_SECRETS`, bound to spaces by the
+/// `stubSecrets` lists of the access file.
 pub struct StubSecrets {
     pub inner: Arc<dyn SecretProvider>,
     pub allowed: Vec<String>,
+    /// `stubSecrets` of each space that has the list.
+    pub by_space: std::collections::HashMap<String, Vec<String>>,
+}
+
+impl StubSecrets {
+    pub fn new(
+        inner: Arc<dyn SecretProvider>,
+        allowed: Vec<String>,
+        access: &crate::access::AccessConfig,
+    ) -> Self {
+        let by_space = access
+            .spaces()
+            .filter_map(|s| Some((s.name.clone(), s.stub_secrets.clone()?)))
+            .collect();
+        Self {
+            inner,
+            allowed,
+            by_space,
+        }
+    }
+
+    /// Whether stubs of `space` (`None`: the global area) may use the secret: it is in
+    /// `FASTMOCK_STUB_SECRETS`, and the space lists it in `stubSecrets`, or (without the list) no space
+    /// reserves it. The global area may use every secret of `FASTMOCK_STUB_SECRETS`.
+    pub fn available(&self, space: Option<&str>, name: &str) -> bool {
+        if !self.allowed.iter().any(|a| a == name) {
+            return false;
+        }
+        let Some(space) = space else {
+            return true;
+        };
+        match self.by_space.get(space) {
+            Some(list) => list.iter().any(|n| n == name),
+            None => !self.by_space.values().any(|l| l.iter().any(|n| n == name)),
+        }
+    }
 }
 
 impl SecretProvider for StubSecrets {
     fn get(&self, name: &str) -> Option<String> {
-        if self.allowed.iter().any(|a| a == name) {
+        self.get_in(None, name)
+    }
+
+    fn get_in(&self, space: Option<&str>, name: &str) -> Option<String> {
+        if self.available(space, name) {
             self.inner.get(name)
         } else {
             None
@@ -134,6 +182,35 @@ impl SecretProvider for Secrets {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    struct Fixed;
+
+    impl SecretProvider for Fixed {
+        fn get(&self, name: &str) -> Option<String> {
+            Some(format!("value-of-{name}"))
+        }
+    }
+
+    #[test]
+    fn stub_secrets_are_bound_to_the_spaces_that_list_them() {
+        let access = crate::access::AccessConfig::parse(
+            "spaces:\n  - {name: payments, stubSecrets: [pay-key]}\n  - {name: billing, stubSecrets: []}\n  - {name: shop}\n",
+        )
+        .unwrap();
+        let s = StubSecrets::new(
+            Arc::new(Fixed),
+            vec!["pay-key".into(), "shared-key".into()],
+            &access,
+        );
+        assert!(s.get_in(Some("payments"), "pay-key").is_some());
+        assert!(s.get_in(Some("payments"), "shared-key").is_none());
+        assert!(s.get_in(Some("billing"), "shared-key").is_none());
+        assert!(s.get_in(Some("shop"), "pay-key").is_none());
+        assert!(s.get_in(Some("shop"), "shared-key").is_some());
+        assert!(s.get_in(None, "pay-key").is_some());
+        assert!(s.get_in(None, "unlisted").is_none());
+        assert!(s.get_in(Some("payments"), "unlisted").is_none());
+    }
 
     #[test]
     fn secrets_from_dir_reject_traversal() {

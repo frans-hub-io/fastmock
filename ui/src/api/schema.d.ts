@@ -2172,6 +2172,16 @@ export interface components {
             traceparent?: string | null;
             /** @description Space of the stub that scheduled the callback. */
             space?: string | null;
+            /**
+             * @description The scheme, host or port of the URL came from a template, so the destination depends on the
+             *     request: private addresses are reachable only for hosts in `FASTMOCK_CALLBACK_ALLOWED_HOSTS`.
+             */
+            templatedHost?: boolean;
+            /**
+             * Format: int32
+             * @description FastMock hops of the request that scheduled the callback, plus one; sent as `x-fastmock-proxy-hops`.
+             */
+            hops?: number;
         };
         CallbackList: {
             callbacks: components["schemas"]["CallbackJob"][];

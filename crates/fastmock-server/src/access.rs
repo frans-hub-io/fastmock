@@ -300,6 +300,106 @@ pub struct SpaceDef {
     /// Capture allow-lists of the space; they narrow the server-wide `FASTMOCK_CAPTURE_*` lists.
     #[serde(skip_serializing_if = "SpaceCapture::is_empty")]
     pub capture: SpaceCapture,
+    /// Egress allow-list of the space: outbound calls made for its stubs (proxies, callbacks, contract
+    /// tests, mail webhooks) must match it as well as the server-wide policy.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub egress: Option<SpaceEgress>,
+    /// Secrets of `FASTMOCK_STUB_SECRETS` the space's stubs may sign callbacks with. A secret listed by
+    /// any space is reserved to the spaces that list it (and the global area); without the list a space
+    /// may use the secrets no space reserves.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub stub_secrets: Option<Vec<String>>,
+}
+
+/// Entries of one egress list of a space, at most.
+pub const MAX_SPACE_EGRESS_ENTRIES: usize = 100;
+
+/// Where the stubs of a space may make outbound calls. With `hosts` or `cidrs` a destination must
+/// match one of them (a listed host name, or an address it resolves to inside a listed range); with
+/// `ports` its port must be listed. An absent list does not restrict; an empty list allows nothing.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, utoipa::ToSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct SpaceEgress {
+    /// Host names, or `*.domain` for its subdomains (the syntax of `FASTMOCK_CALLBACK_ALLOWED_HOSTS`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schema(example = json!(["api.partner.example.com", "*.payments.svc.cluster.local"]))]
+    pub hosts: Option<Vec<String>>,
+    /// Address ranges in CIDR notation, or single addresses (the syntax of
+    /// `FASTMOCK_CALLBACK_DENIED_CIDRS`), matched against the addresses a host resolves to.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schema(example = json!(["10.20.0.0/16"]))]
+    pub cidrs: Option<Vec<String>>,
+    /// Destination ports (the default port of the scheme when the URL has none).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schema(example = json!([443]))]
+    pub ports: Option<Vec<u16>>,
+}
+
+fn parse_cidr(c: &str) -> Option<ipnet::IpNet> {
+    let c = c.trim();
+    c.parse::<ipnet::IpNet>()
+        .ok()
+        .or_else(|| c.parse::<std::net::IpAddr>().ok().map(ipnet::IpNet::from))
+}
+
+impl SpaceEgress {
+    fn check(&self) -> anyhow::Result<()> {
+        for (field, n) in [
+            ("hosts", self.hosts.as_ref().map(Vec::len)),
+            ("cidrs", self.cidrs.as_ref().map(Vec::len)),
+            ("ports", self.ports.as_ref().map(Vec::len)),
+        ] {
+            if n.is_some_and(|n| n > MAX_SPACE_EGRESS_ENTRIES) {
+                bail!("egress.{field}: at most {MAX_SPACE_EGRESS_ENTRIES} entries");
+            }
+        }
+        for h in self.hosts.iter().flatten() {
+            let bare = h.strip_prefix("*.").unwrap_or(h);
+            if bare.is_empty()
+                || h.len() > 253
+                || !bare
+                    .chars()
+                    .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | ':' | '[' | ']'))
+            {
+                bail!("egress.hosts: `{h}` must be a host name or *.domain, without a port");
+            }
+            if !bare.starts_with('[')
+                && bare.contains(':')
+                && bare.parse::<std::net::IpAddr>().is_err()
+            {
+                bail!(
+                    "egress.hosts: `{h}` must be a host name or *.domain, without a port; list ports in egress.ports"
+                );
+            }
+        }
+        for c in self.cidrs.iter().flatten() {
+            if parse_cidr(c).is_none() {
+                bail!(
+                    "egress.cidrs: `{c}` is not an address range such as 10.20.0.0/16 or fd00::/8"
+                );
+            }
+        }
+        if self.ports.iter().flatten().any(|p| *p == 0) {
+            bail!("egress.ports: ports are 1 to 65535");
+        }
+        Ok(())
+    }
+
+    /// The list in the form the outbound policy checks.
+    pub fn rules(&self) -> crate::outbox::SpaceEgress {
+        crate::outbox::SpaceEgress {
+            hosts: self.hosts.as_ref().map(|h| {
+                h.iter()
+                    .map(|x| x.trim().trim_end_matches('.').to_ascii_lowercase())
+                    .collect()
+            }),
+            cidrs: self
+                .cidrs
+                .as_ref()
+                .map(|c| c.iter().filter_map(|x| parse_cidr(x)).collect()),
+            ports: self.ports.clone(),
+        }
+    }
 }
 
 /// Allow-lists of what capture sources of one space may read. Each list narrows the server-wide list of
@@ -492,6 +592,10 @@ struct SpaceDoc {
     mail_domains: Vec<String>,
     #[serde(default)]
     capture: SpaceCapture,
+    #[serde(default)]
+    egress: Option<SpaceEgress>,
+    #[serde(default)]
+    stub_secrets: Option<Vec<String>>,
 }
 
 #[derive(Deserialize)]
@@ -646,6 +750,17 @@ impl AccessConfig {
             s.capture
                 .check()
                 .map_err(|e| anyhow::anyhow!("{at}: {e}"))?;
+            if let Some(e) = &s.egress {
+                e.check().map_err(|e| anyhow::anyhow!("{at}: {e}"))?;
+            }
+            if let Some(list) = &s.stub_secrets {
+                if list.len() > MAX_SPACE_EGRESS_ENTRIES {
+                    bail!("{at}: stubSecrets: at most {MAX_SPACE_EGRESS_ENTRIES} entries");
+                }
+                if let Some(bad) = list.iter().find(|n| !crate::config::secret_name_ok(n)) {
+                    bail!("{at}: stubSecrets: invalid secret name `{bad}`");
+                }
+            }
             let mut mail_domains: Vec<String> = Vec::new();
             for d in &s.mail_domains {
                 let d = fastmock_mail::routing::check_domain(d)
@@ -663,6 +778,8 @@ impl AccessConfig {
                     hosts,
                     mail_domains,
                     capture: s.capture,
+                    egress: s.egress,
+                    stub_secrets: s.stub_secrets,
                 },
             );
         }
@@ -1242,6 +1359,48 @@ bindings:
         let p = c.role("ci").unwrap();
         assert!(p.contains(StubsPurge) && p.contains(CallbacksDelete) && p.contains(FilesWrite));
         assert!(!p.contains(ContractsRead));
+    }
+
+    #[test]
+    fn space_egress_lists_parse_and_errors_name_the_entry() {
+        let a = AccessConfig::parse(
+            "spaces:\n  - name: payments\n    egress: {hosts: [API.example.com., '*.svc.cluster.local'], cidrs: [10.20.0.0/16, 10.9.8.7, 'fd00::/8'], ports: [443]}\n    stubSecrets: [pay-key]\n  - name: shop\n",
+        )
+        .unwrap();
+        let p = a.space("payments").unwrap();
+        let rules = p.egress.as_ref().unwrap().rules();
+        assert_eq!(
+            rules.hosts.as_deref().unwrap(),
+            ["api.example.com", "*.svc.cluster.local"]
+        );
+        assert_eq!(rules.cidrs.as_ref().unwrap().len(), 3);
+        assert_eq!(rules.ports.as_deref().unwrap(), [443]);
+        assert_eq!(p.stub_secrets.as_deref().unwrap(), ["pay-key"]);
+        assert!(a.space("shop").unwrap().egress.is_none());
+        for (doc, want) in [
+            (
+                "spaces: [{name: a, egress: {hosts: ['api.example.com:443']}}]",
+                "spaces[0] (a): egress.hosts",
+            ),
+            (
+                "spaces: [{name: a, egress: {hosts: ['https://x']}}]",
+                "egress.hosts",
+            ),
+            (
+                "spaces: [{name: a, egress: {cidrs: [10.0.0.0/33]}}]",
+                "spaces[0] (a): egress.cidrs",
+            ),
+            ("spaces: [{name: a, egress: {ports: [0]}}]", "egress.ports"),
+            ("spaces: [{name: a, egress: {ports: [70000]}}]", "spaces[0]"),
+            ("spaces: [{name: a, egress: {portz: [1]}}]", "unknown field"),
+            (
+                "spaces: [{name: a, stubSecrets: [../x]}]",
+                "stubSecrets: invalid secret name",
+            ),
+        ] {
+            let e = format!("{:#}", AccessConfig::parse(doc).unwrap_err());
+            assert!(e.contains(want), "{doc}: {e}");
+        }
     }
 
     #[test]

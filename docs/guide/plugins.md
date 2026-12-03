@@ -119,6 +119,12 @@ Never put credentials into settings: name a secret in a setting and read it with
   `due_at` in the future instead of sleeping in the handler. A job gets the [space](../operations/access-control.md#spaces) of the stub
   being answered or, on a plugin admin route, the space that owns the request's path or host (when exactly one
   space does), so it is listed and cleared with that space's callbacks.
+  `schedule_callback` treats the URL as taken from the request, like a stub callback whose host comes from a
+  template: it may reach private addresses only when its host is in `FASTMOCK_CALLBACK_ALLOWED_HOSTS`
+  ([Callbacks](callbacks.md#callback-urls-from-the-request)). For a URL from the plugin's own settings use
+  `schedule_static_callback`. Both count FastMock hops (`x-fastmock-proxy-hops`) and record a callback scheduled by a
+  request that already went through 3 hops as failed (`callback loop`); a space's
+  [egress list](../operations/access-control.md#egress-lists) applies to the job's space.
 - **State.** `ctx.stores` gives the data, hot and journal stores. Use your plugin name as the namespace so data from
   different plugins does not collide. Everything stored there is shared between replicas in `postgres` mode.
 - **Correlation.** Insert `fastmock_core::Correlation(id)` into the response extensions to make the journal entry

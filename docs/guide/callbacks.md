@@ -152,7 +152,10 @@ FASTMOCK_STUB_SECRETS=delivery-hook                  # names that stubs may refe
 ```
 
 `FASTMOCK_STUB_SECRETS` keeps editors from making FastMock sign arbitrary content with keys that are meant for
-plugins or other integrations. With Helm, put the key into the Secret named by `secrets.existingSecret` and list
+plugins or other integrations. With [spaces](../operations/access-control.md#spaces), `stubSecrets` of a space in
+the access file binds secrets to that space: a secret listed by some space can be used only by the spaces that list
+it and by global stubs, and a space with `stubSecrets` can use only the secrets it lists. A stub of a space that
+references a secret of another space is refused with `400` when it is saved. With Helm, put the key into the Secret named by `secrets.existingSecret` and list
 its name in `secrets.stubSecrets` ([Helm values](../operations/helm.md#values)).
 
 The signature header is masked (`***`) in the callbacks API, the journal and logs.
@@ -262,7 +265,8 @@ Delivered and failed callbacks are deleted automatically after `FASTMOCK_CALLBAC
 
 ## Egress policy
 
-Callbacks, [proxy stubs](proxy-and-chaos.md) and [recording](recording.md) share one policy:
+Callbacks, [proxy stubs](proxy-and-chaos.md), [recording](recording.md), contract tests and mail provider
+webhooks share one policy:
 
 - only `http` and `https`, no user name or password in the URL, no redirects, no proxy from the environment;
 - `FASTMOCK_CALLBACK_ALLOWED_HOSTS`, when set, lists the only host names allowed (`hooks.example.com`,
@@ -272,11 +276,46 @@ Callbacks, [proxy stubs](proxy-and-chaos.md) and [recording](recording.md) share
   addresses the name actually resolves to, inside the resolver, so a name cannot point somewhere else between the
   check and the connection.
 
-A callback whose host is not allowed, or whose URL contains a literal IP in a denied range, fails at once (no
-retries) with `lastError: "blocked by egress policy: ..."` and is counted as
-`fastmock_callbacks_total{result="blocked"}`. A host name whose addresses are all denied fails at connection
-time like an unreachable host, so it is retried up to `maxAttempts`, with
-`lastError: "request failed: ... dns error: all addresses of localhost are denied by FASTMOCK_CALLBACK_DENIED_CIDRS"`.
+A callback whose host is not allowed, whose URL contains a literal IP in a denied range, or whose host name
+resolves only to denied addresses fails at once (no retries) with `lastError: "blocked by egress policy: ..."`
+and is counted as `fastmock_callbacks_total{result="blocked"}`, for example
+`blocked by egress policy: all addresses of localhost are denied by FASTMOCK_CALLBACK_DENIED_CIDRS`.
+
+### Callback URLs from the request
+
+When the scheme, host or port of a callback URL comes from a template, the request decides where the callback
+goes. Such a callback (`templatedHost: true` in the callbacks API) may reach private, shared, loopback and
+link-local addresses (`10.0.0.0/8`, `172.16.0.0/12`, `192.168.0.0/16`, `100.64.0.0/10`, `127.0.0.0/8`,
+`169.254.0.0/16`, `fc00::/7`, `fe80::/10`, `::1`, also embedded in IPv6) only when its host is listed in
+`FASTMOCK_CALLBACK_ALLOWED_HOSTS`:
+
+```json
+{"callbacks": [{"url": "{{request.json.callbackUrl}}", "jsonBody": {"status": "done"}}]}
+```
+
+```sh
+FASTMOCK_CALLBACK_ALLOWED_HOSTS='*.svc.cluster.local,hooks.example.com'
+```
+
+The address is checked when the connection is made, after the name is resolved. Otherwise the callback fails at
+once with `blocked by egress policy: the host ... comes from a template and resolves to the private address ...`.
+A URL whose host is written out in the stub (`https://receiver.app.svc.cluster.local/hooks/{{request.json.id}}`)
+is not affected: only the path, query or fragment come from the request there.
+
+### Space egress lists
+
+A space of the access file can have an `egress` list of hosts, address ranges and ports
+([Access control: egress lists](../operations/access-control.md#egress-lists)). Callbacks of the space's stubs must
+match it as well as the server-wide policy; otherwise they fail with
+`blocked by egress policy: ... is not in the egress list of space <name>`. Static callback URLs are checked when
+the stub is saved, templated ones when they are sent.
+
+### Callback loops
+
+Callbacks carry `x-fastmock-proxy-hops`, the number of FastMock hops so far, like proxied requests. A request
+that already went through 3 FastMock hops does not schedule callbacks: they are recorded as failed with
+`callback could not be built: callback loop: ...`. A stub whose callback calls the same stub therefore stops after
+three rounds.
 
 Because loopback is denied by default, a callback to `http://localhost:8080/...` from FastMock to itself is
 blocked. Address the server by its service or host name instead (`http://fastmock:8080/...` in Docker Compose or

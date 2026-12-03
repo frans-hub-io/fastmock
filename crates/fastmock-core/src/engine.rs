@@ -852,7 +852,15 @@ impl Engine {
                     crate::plugin::SPACE
                         .scope(
                             cs.stub.space.clone(),
-                            self.respond(cs, index, &ctx, req.grpc_call),
+                            self.respond(
+                                cs,
+                                index,
+                                &ctx,
+                                req.grpc_call,
+                                crate::outbound::hops_from(
+                                    req.header(crate::outbound::HOPS_HEADER),
+                                ),
+                            ),
                         )
                         .await?,
                 ));
@@ -868,6 +876,7 @@ impl Engine {
         index: usize,
         ctx: &crate::template::TemplateContext,
         grpc_call: bool,
+        hops: u32,
     ) -> anyhow::Result<EngineResponse> {
         let stub = &cs.stub;
         let r = stub.response_at(index);
@@ -973,7 +982,9 @@ impl Engine {
         let messages = self.render_messages(stub, ctx)?;
         let mut correlation = None;
         for c in &stub.callbacks {
-            let mut job = self.build_callback(c, ctx).await;
+            let mut job = self
+                .build_callback(c, ctx, stub.space.as_deref(), hops)
+                .await;
             job.space = stub.space.clone();
             if correlation.is_none() {
                 correlation = job.correlation.clone();
@@ -1108,6 +1119,8 @@ impl Engine {
         &self,
         c: &CallbackDef,
         ctx: &crate::template::TemplateContext,
+        space: Option<&str>,
+        hops: u32,
     ) -> CallbackJob {
         let t = &self.templates;
         let delay = c
@@ -1127,7 +1140,16 @@ impl Engine {
             c.max_attempts,
         );
         job.traceparent = current_traceparent();
+        job.templated_host = crate::outbound::host_is_templated(&c.url);
+        job.hops = hops.saturating_add(1);
         let built: anyhow::Result<()> = (|| {
+            if hops >= crate::outbound::MAX_HOPS {
+                anyhow::bail!(
+                    "callback loop: the request that triggered it already went through {hops} FastMock hops ({}), the most a request may have to schedule callbacks is {}",
+                    crate::outbound::HOPS_HEADER,
+                    crate::outbound::MAX_HOPS - 1
+                );
+            }
             job.url = t.render_in(&c.url, ctx)?;
             for (k, v) in &c.headers {
                 job.headers.insert(k.clone(), t.render_in(v, ctx)?);
@@ -1146,8 +1168,11 @@ impl Engine {
                 job.correlation = Some(t.render_in(corr, ctx)?);
             }
             if let Some(h) = &c.hmac {
-                let secret = self.secrets.get(&h.secret_ref).ok_or_else(|| {
-                    anyhow::anyhow!("secret `{}` is not configured", h.secret_ref)
+                let secret = self.secrets.get_in(space, &h.secret_ref).ok_or_else(|| {
+                    anyhow::anyhow!(
+                        "secret `{}` is not configured or not available to this space",
+                        h.secret_ref
+                    )
                 })?;
                 let algo = match h.algorithm {
                     crate::model::HmacAlgorithm::Sha256 => "sha256",

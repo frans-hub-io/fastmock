@@ -1434,6 +1434,17 @@ pub struct CallbackJob {
     /// Space of the stub that scheduled the callback.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub space: Option<String>,
+    /// The scheme, host or port of the URL came from a template, so the destination depends on the
+    /// request: private addresses are reachable only for hosts in `FASTMOCK_CALLBACK_ALLOWED_HOSTS`.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub templated_host: bool,
+    /// FastMock hops of the request that scheduled the callback, plus one; sent as `x-fastmock-proxy-hops`.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub hops: u32,
+}
+
+fn is_zero(n: &u32) -> bool {
+    *n == 0
 }
 
 impl CallbackJob {
@@ -1465,6 +1476,8 @@ impl CallbackJob {
             sent_at: None,
             traceparent: None,
             space: None,
+            templated_host: false,
+            hops: 0,
         }
     }
 
