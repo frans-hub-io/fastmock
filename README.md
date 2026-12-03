@@ -138,6 +138,9 @@ spec:
       response: {status: 200, body: ok}
 ```
 
+The `billing-openapi` ConfigMap needs the label `fastmock.franshub.io/allow-mount: "true"`, like every Secret and
+ConfigMap the operator reads for a FastMock.
+
 [Helm chart](docs/operations/helm.md), [Operator](docs/operations/operator.md),
 [Configuration](docs/operations/configuration.md), [Troubleshooting](docs/operations/troubleshooting.md).
 

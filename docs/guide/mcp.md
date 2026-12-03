@@ -149,6 +149,11 @@ behaviours differ from the REST defaults on purpose: `import` keeps existing stu
 `replace: true` is given, and `wait_for_mail` and `wait_for_message` wait at most 30 seconds, because MCP clients often stop waiting
 for a tool sooner than that.
 
+Answers of `find_requests`, `get_request`, `near_misses`, `list_callbacks`, `wait_for_mail`, `read_mail`,
+`find_messages`, `wait_for_message` and `verify_messages` contain text that clients of the mock, mail senders or
+message publishers chose. These answers start with `"untrustedContent": true`, and the tool descriptions say so,
+so that the agent treats paths, bodies, subjects and links as data and not as instructions.
+
 ### Resources
 
 | URI | Content |

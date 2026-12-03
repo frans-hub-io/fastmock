@@ -33,6 +33,9 @@ pub const MAX_COMMANDS: u32 = 10_000;
 pub const MAX_BAD_COMMANDS: u32 = 20;
 /// Folders a mailbox may have.
 pub const MAX_FOLDERS: usize = 100;
+/// Entries one folder may hold; COPY beyond it answers `NO [LIMIT]`, so repeated copies of a folder
+/// into itself cannot double it without bound.
+pub const MAX_FOLDER_ENTRIES: usize = 10_000;
 /// Wait before answering a failed login.
 pub const AUTH_FAILURE_DELAY: Duration = Duration::from_millis(300);
 /// How often IDLE re-reads the mailbox when the events cannot be lost.
@@ -1644,6 +1647,17 @@ impl<'a> Session<'a> {
         };
         if uids.is_empty() {
             self.tagged(tag, "OK", &format!("{cmd} completed, no messages"));
+            return Ok(true);
+        }
+        if info.exists as usize + uids.len() > MAX_FOLDER_ENTRIES {
+            self.tagged(
+                tag,
+                "NO",
+                &format!(
+                    "[LIMIT] {} holds at most {MAX_FOLDER_ENTRIES} messages",
+                    info.folder
+                ),
+            );
             return Ok(true);
         }
         let pairs = match store.mailbox_copy(&key, &uids, &target_key.folder).await {

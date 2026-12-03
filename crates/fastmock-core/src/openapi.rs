@@ -32,7 +32,7 @@ pub fn parse_document(text: &str) -> anyhow::Result<Value> {
     if t.starts_with('{') {
         return Ok(serde_json::from_str(text)?);
     }
-    Ok(serde_yaml_ng::from_str::<Value>(text)?)
+    crate::yaml::from_str_bounded(text, crate::yaml::MAX_YAML_VALUES)
 }
 
 fn pointer<'a>(doc: &'a Value, r: &str) -> Option<&'a Value> {

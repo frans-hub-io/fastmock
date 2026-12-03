@@ -1,0 +1,85 @@
+[package]
+name = "fastmock-fuzz"
+version = "0.0.0"
+edition = "2024"
+license = "Apache-2.0"
+publish = false
+
+[package.metadata]
+cargo-fuzz = true
+
+[workspace]
+members = ["."]
+
+[dependencies]
+libfuzzer-sys = "0.4"
+fastmock-core = { path = "../crates/fastmock-core" }
+serde_json = { version = "1", features = ["preserve_order"] }
+bytes = "1"
+prost-reflect = { version = "0.16", features = ["serde"] }
+
+[profile.release]
+debug = 1
+
+[[bin]]
+name = "import_document"
+path = "fuzz_targets/import_document.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "import_xml"
+path = "fuzz_targets/import_xml.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "import_graphql"
+path = "fuzz_targets/import_graphql.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "template_render"
+path = "fuzz_targets/template_render.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "jsonpath_query"
+path = "fuzz_targets/jsonpath_query.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "xpath_select"
+path = "fuzz_targets/xpath_select.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "string_matcher"
+path = "fuzz_targets/string_matcher.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "request_match"
+path = "fuzz_targets/request_match.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "grpc_descriptor"
+path = "fuzz_targets/grpc_descriptor.rs"
+test = false
+doc = false
+bench = false

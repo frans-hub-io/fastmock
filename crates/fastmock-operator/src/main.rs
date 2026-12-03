@@ -13,7 +13,7 @@ use tracing_subscriber::EnvFilter;
 
 fn crds_yaml() -> anyhow::Result<String> {
     let mut out = String::new();
-    for crd in [crd::FastMock::crd(), crd::MockApi::crd()] {
+    for crd in [crd::fastmock_crd(), crd::MockApi::crd()] {
         out.push_str("---\n");
         out.push_str(&serde_yaml_ng::to_string(&crd)?);
     }
@@ -104,6 +104,25 @@ mod tests {
         assert!(y.contains("mockapis.fastmock.franshub.io"));
         assert!(y.contains("x-kubernetes-preserve-unknown-fields: true"));
         assert!(!y.contains("mode: ''"));
+    }
+
+    #[test]
+    fn fastmock_crd_limits_names_and_replicas() {
+        let crd = serde_json::to_value(crate::crd::fastmock_crd()).unwrap();
+        let schema = &crd["spec"]["versions"][0]["schema"]["openAPIV3Schema"];
+        let rule = schema["x-kubernetes-validations"][0]["rule"]
+            .as_str()
+            .unwrap();
+        assert!(rule.contains("self.metadata.name.size() <= 57"), "{rule}");
+        assert!(rule.contains("^[a-z]([-a-z0-9]*[a-z0-9])?$"), "{rule}");
+        let replicas = &schema["properties"]["spec"]["properties"]["replicas"];
+        assert_eq!(replicas["minimum"], 0.0);
+        assert_eq!(replicas["maximum"], 100.0);
+        assert!(
+            super::crds_yaml()
+                .unwrap()
+                .contains("x-kubernetes-validations")
+        );
     }
 
     #[test]

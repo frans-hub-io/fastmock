@@ -11,6 +11,89 @@ use crate::model::JsonPathDialect;
 
 const MAX_EXPRESSION_BYTES: usize = 4096;
 const MAX_STEPS: usize = 64;
+/// Brackets and parentheses open at the same time; the parser backtracks exponentially in nested filters.
+const MAX_NESTING: usize = 8;
+/// Filter selectors (`?`) in one expression.
+const MAX_FILTERS: usize = 16;
+
+/// Refuses expressions whose parsing or evaluation cost grows faster than the document: deep nesting,
+/// many filters, and absolute queries with descendant segments inside a filter (evaluated again for
+/// every candidate node).
+/// Parses an RFC 9535 expression. serde_json_path panics on some malformed escapes (an unfinished
+/// `\\u` at the end); that is reported as an invalid expression.
+pub fn parse_rfc(expr: &str) -> Result<JsonPath, String> {
+    match std::panic::catch_unwind(|| JsonPath::parse(expr)) {
+        Ok(r) => r.map_err(|e| e.to_string()),
+        Err(_) => Err("malformed expression".into()),
+    }
+}
+
+pub fn check_cost(expr: &str) -> Result<(), String> {
+    if expr.len() > MAX_EXPRESSION_BYTES {
+        return Err("the JSONPath expression is too long".into());
+    }
+    let b = expr.as_bytes();
+    let mut stack: Vec<(u8, bool)> = Vec::new();
+    let mut quote: Option<u8> = None;
+    let mut escaped = false;
+    let mut filters = 0usize;
+    let mut absolute_in_filter: Option<usize> = None;
+    let mut i = 0;
+    while i < b.len() {
+        let c = b[i];
+        if let Some(q) = quote {
+            if escaped {
+                escaped = false;
+            } else if c == b'\\' {
+                escaped = true;
+            } else if c == q {
+                quote = None;
+            }
+            i += 1;
+            continue;
+        }
+        match c {
+            b'\'' | b'"' => quote = Some(c),
+            b'[' | b'(' => {
+                stack.push((c, false));
+                if stack.len() > MAX_NESTING {
+                    return Err(format!(
+                        "the JSONPath expression nests more than {MAX_NESTING} brackets"
+                    ));
+                }
+            }
+            b']' | b')' => {
+                stack.pop();
+                if absolute_in_filter.is_some_and(|d| stack.len() < d) {
+                    absolute_in_filter = None;
+                }
+            }
+            b'?' => {
+                filters += 1;
+                if filters > MAX_FILTERS {
+                    return Err(format!(
+                        "the JSONPath expression has more than {MAX_FILTERS} filters"
+                    ));
+                }
+                if let Some(top) = stack.last_mut() {
+                    top.1 = true;
+                }
+            }
+            b'$' if stack.iter().any(|(_, f)| *f) && absolute_in_filter.is_none() => {
+                absolute_in_filter = Some(stack.len());
+            }
+            b'.' if absolute_in_filter.is_some() && b.get(i + 1) == Some(&b'.') => {
+                return Err(
+                    "a query inside a JSONPath filter that starts at the root ($) cannot use `..`"
+                        .into(),
+                );
+            }
+            _ => {}
+        }
+        i += 1;
+    }
+    Ok(())
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Func {
@@ -45,10 +128,9 @@ enum Inner {
 
 impl CompiledJsonPath {
     pub fn compile(expr: &str, dialect: Option<JsonPathDialect>) -> Result<Self, String> {
+        check_cost(expr)?;
         match dialect.unwrap_or_default() {
-            JsonPathDialect::Rfc9535 => JsonPath::parse(expr)
-                .map(|p| CompiledJsonPath(Inner::Rfc(p)))
-                .map_err(|e| e.to_string()),
+            JsonPathDialect::Rfc9535 => parse_rfc(expr).map(|p| CompiledJsonPath(Inner::Rfc(p))),
             JsonPathDialect::Jayway => compile_jayway(expr),
         }
     }
@@ -314,7 +396,7 @@ fn compile_jayway(expr: &str) -> Result<CompiledJsonPath, String> {
     }
     let mut steps = Vec::with_capacity(parsed.pieces.len());
     let parse = |text: String| {
-        JsonPath::parse(&text).map_err(|e| format!("invalid JSONPath `{expr}` ({text}): {e}"))
+        parse_rfc(&text).map_err(|e| format!("invalid JSONPath `{expr}` ({text}): {e}"))
     };
     for p in parsed.pieces {
         steps.push(match p {
@@ -607,6 +689,46 @@ fn translate_filter(cond: &str) -> Result<String, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn malformed_escapes_are_errors_not_panics() {
+        for d in [JsonPathDialect::Rfc9535, JsonPathDialect::Jayway] {
+            let e = CompiledJsonPath::compile("$[\"\\\\\\A\\u", Some(d)).unwrap_err();
+            assert!(!e.is_empty());
+        }
+        assert!(parse_rfc("$[\"\\u").is_err());
+    }
+
+    #[test]
+    fn costly_expressions_are_refused_before_parsing() {
+        let fuzzed = "$\n[?$\n[?$[?$\n[?$[?$\n\t[?$\n[?$[?$[?$\n\t[?$\n[?$[?$\n\t[?$\n[?$[?$\n\t.x.x.*.*.*\n\t[?$\n[?$[?$\n\t.x.x.*.*.*.x.x.*.*.*[?$\n\t.x.x.*.*.*.x.x.*.*.*\t\t$.[*";
+        for d in [JsonPathDialect::Rfc9535, JsonPathDialect::Jayway] {
+            let started = std::time::Instant::now();
+            let e = CompiledJsonPath::compile(fuzzed, Some(d)).unwrap_err();
+            assert!(e.contains("nests more than 8"), "{e}");
+            assert!(started.elapsed() < std::time::Duration::from_millis(100));
+            let e = CompiledJsonPath::compile("$..*[?$..*]", Some(d)).unwrap_err();
+            assert!(e.contains("cannot use `..`"), "{e}");
+            let many = format!("$.a{}", "[?@.x]".repeat(17));
+            assert!(CompiledJsonPath::compile(&many, Some(d)).is_err());
+            let long = format!("$.{}", "a".repeat(5000));
+            assert!(CompiledJsonPath::compile(&long, Some(d)).is_err());
+        }
+        for ok in [
+            "$..book[?@.price < $.expensive]",
+            "$.store.book[?(@.author == '[?$..x]')].title",
+            "$..*[?@..x]",
+            "$.a[?@.b[?@.c == 1]]",
+        ] {
+            assert!(
+                CompiledJsonPath::compile(ok, Some(JsonPathDialect::Rfc9535)).is_ok(),
+                "{ok}"
+            );
+        }
+        let doc = json!({"expensive": 10, "book": [{"price": 8}, {"price": 12}]});
+        let p = CompiledJsonPath::compile("$.book[?@.price > $.expensive].price", None).unwrap();
+        assert_eq!(p.query(&doc), vec![Cow::Owned::<Value>(json!(12))]);
+    }
 
     fn q(expr: &str, doc: Value) -> Vec<Value> {
         CompiledJsonPath::compile(expr, Some(JsonPathDialect::Jayway))

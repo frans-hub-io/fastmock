@@ -526,7 +526,143 @@ pub fn confluent_schema_id(bytes: &[u8]) -> Option<i32> {
     }
 }
 
+/// Named types of a schema by full name, for resolving references.
+fn named_types<'a>(s: &'a Schema, out: &mut HashMap<String, &'a Schema>, depth: usize) {
+    if depth > 64 {
+        return;
+    }
+    match s {
+        Schema::Record(r) => {
+            if out.insert(r.name.fullname(None), s).is_none() {
+                for f in &r.fields {
+                    named_types(&f.schema, out, depth + 1);
+                }
+            }
+        }
+        Schema::Fixed(f) => {
+            out.insert(f.name.fullname(None), s);
+        }
+        Schema::Array(a) => named_types(&a.items, out, depth + 1),
+        Schema::Map(m) => named_types(&m.types, out, depth + 1),
+        Schema::Union(u) => u
+            .variants()
+            .iter()
+            .for_each(|v| named_types(v, out, depth + 1)),
+        _ => {}
+    }
+}
+
+/// Whether a value of the schema can take zero bytes: `null`, a `fixed` of size 0, or a record
+/// made only of such fields.
+fn zero_size(s: &Schema, names: &HashMap<String, &Schema>, depth: usize) -> bool {
+    if depth > 64 {
+        return false;
+    }
+    match s {
+        Schema::Null => true,
+        Schema::Fixed(f) => f.size == 0,
+        Schema::Record(r) => r
+            .fields
+            .iter()
+            .all(|f| zero_size(&f.schema, names, depth + 1)),
+        Schema::Ref { name } => names
+            .get(&name.fullname(None))
+            .is_some_and(|t| zero_size(t, names, depth + 1)),
+        _ => false,
+    }
+}
+
+/// Whether the schema has an array of zero-size items. Such an array may hold any number of items
+/// in a few bytes, and nested ones multiply, so a small message could decode into gigabytes.
+fn zero_size_items(
+    s: &Schema,
+    names: &HashMap<String, &Schema>,
+    seen: &mut Vec<String>,
+    depth: usize,
+) -> bool {
+    if depth > 64 {
+        return true;
+    }
+    match s {
+        Schema::Array(a) => {
+            zero_size(&a.items, names, depth + 1)
+                || zero_size_items(&a.items, names, seen, depth + 1)
+        }
+        Schema::Map(m) => zero_size_items(&m.types, names, seen, depth + 1),
+        Schema::Union(u) => u
+            .variants()
+            .iter()
+            .any(|v| zero_size_items(v, names, seen, depth + 1)),
+        Schema::Record(r) => {
+            let n = r.name.fullname(None);
+            if seen.contains(&n) {
+                return false;
+            }
+            seen.push(n);
+            r.fields
+                .iter()
+                .any(|f| zero_size_items(&f.schema, names, seen, depth + 1))
+        }
+        Schema::Ref { name } => match names.get(&name.fullname(None)) {
+            Some(t) => zero_size_items(t, names, seen, depth + 1),
+            None => false,
+        },
+        _ => false,
+    }
+}
+
+/// Whether a named type refers to itself. The decoder recurses once per nesting level without a
+/// limit, so a small message of such a type could overflow the stack.
+fn recursive(
+    s: &Schema,
+    names: &HashMap<String, &Schema>,
+    path: &mut Vec<String>,
+    depth: usize,
+) -> bool {
+    if depth > 64 {
+        return true;
+    }
+    match s {
+        Schema::Array(a) => recursive(&a.items, names, path, depth + 1),
+        Schema::Map(m) => recursive(&m.types, names, path, depth + 1),
+        Schema::Union(u) => u
+            .variants()
+            .iter()
+            .any(|v| recursive(v, names, path, depth + 1)),
+        Schema::Record(r) => {
+            path.push(r.name.fullname(None));
+            let found = r
+                .fields
+                .iter()
+                .any(|f| recursive(&f.schema, names, path, depth + 1));
+            path.pop();
+            found
+        }
+        Schema::Ref { name } => {
+            let n = name.fullname(None);
+            if path.contains(&n) {
+                return true;
+            }
+            match names.get(&n) {
+                Some(t) => recursive(t, names, path, depth + 1),
+                None => false,
+            }
+        }
+        _ => false,
+    }
+}
+
 pub fn decode_avro(schema: &Schema, bytes: &[u8]) -> anyhow::Result<Value> {
+    let mut names = HashMap::new();
+    named_types(schema, &mut names, 0);
+    if recursive(schema, &names, &mut Vec::new(), 0) {
+        anyhow::bail!("the schema is recursive, which FastMock does not decode");
+    }
+    if zero_size_items(schema, &names, &mut Vec::new(), 0) {
+        anyhow::bail!(
+            "the schema has an array of items that take no bytes (null, fixed of size 0 or such records), which FastMock does not decode"
+        );
+    }
     let body = if bytes.len() > 5 && bytes[0] == 0 {
         &bytes[5..]
     } else {

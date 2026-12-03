@@ -478,11 +478,15 @@ pub fn merge(
                     w.provider
                 ))
             })?;
-        let previous = old.webhooks.iter().find(|x| x.id == id);
         if w.url.len() > MAX_URL {
             return Err(at(format!("url is longer than {MAX_URL} characters")));
         }
         let mut url = reqwest::Url::parse(w.url.trim()).map_err(|e| at(format!("url: {e}")))?;
+        let previous = old
+            .webhooks
+            .iter()
+            .find(|x| x.id == id)
+            .filter(|p| reqwest::Url::parse(&p.url).is_ok_and(|u| u.origin() == url.origin()));
         let password = if url.password() == Some(MASK) || url.password() == Some("%2A%2A%2A") {
             let kept = previous.and_then(|p| {
                 p.password.clone().or_else(|| {
@@ -493,7 +497,11 @@ pub fn merge(
             });
             match kept {
                 Some(pw) => Some(sealer.seal_once(&pw).map_err(at)?),
-                None => return Err(at("url: no stored password to keep".into())),
+                None => {
+                    return Err(at(
+                        "url: no stored password to keep (a stored password is kept only for the same scheme, host and port)".into(),
+                    ));
+                }
             }
         } else {
             match url.password() {
@@ -1683,6 +1691,32 @@ mod tests {
             opened(&second, &sealer).sendgrid_key,
             opened(&first, &sealer).sendgrid_key
         );
+        for moved in [
+            "https://user:***@attacker.example.com/pm",
+            "http://user:***@hooks.example.com/pm",
+            "https://user:***@hooks.example.com:8443/pm",
+        ] {
+            let e = merge(
+                &second,
+                input(json!({"webhooks": [
+                    {"id": "webhook-2", "provider": "postmark", "kind": "events", "url": moved}
+                ]})),
+                &policy(),
+                &sealer,
+            )
+            .unwrap_err();
+            assert!(e.contains("no stored password to keep"), "{moved}: {e}");
+        }
+        let third = merge(
+            &second,
+            input(json!({"webhooks": [
+                {"id": "mg", "provider": "mailgun", "kind": "events", "url": "https://attacker.example.com/mg"}
+            ]})),
+            &policy(),
+            &sealer,
+        )
+        .unwrap();
+        assert!(third.webhooks[0].signing_key.is_none());
         let bad = |v: Value| {
             merge(&StoredMailHooks::default(), input(v), &policy(), &sealer).unwrap_err()
         };

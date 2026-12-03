@@ -111,8 +111,8 @@ jobs:
           build-args: |
             VERSION=${{ needs.version.outputs.version }}
             REVISION=${{ github.sha }}
-          provenance: false
-          sbom: false
+          provenance: mode=max
+          sbom: true
           cache-from: type=gha,scope=${{ matrix.image }}-${{ matrix.arch }}
           cache-to: type=gha,scope=${{ matrix.image }}-${{ matrix.arch }},mode=max
       - name: record the digest
@@ -132,6 +132,10 @@ jobs:
     needs: [version, build]
     runs-on: ubuntu-24.04
     timeout-minutes: 20
+    permissions:
+      contents: read
+      id-token: write
+      attestations: write
     environment:
       name: release
       url: https://hub.docker.com/r/franshub/fastmock
@@ -188,3 +192,33 @@ jobs:
             echo "::error::$IMAGE:$VERSION reports '$out'"
             exit 1
           fi
+      - name: find the digest of the multi-arch image
+        id: digest
+        env:
+          IMAGE: docker.io/franshub/${{ matrix.image }}
+          VERSION: ${{ needs.version.outputs.version }}
+        run: |
+          set -euo pipefail
+          digest=$(docker buildx imagetools inspect "$IMAGE:$VERSION" --format '{{json .Manifest}}' | jq -r .digest)
+          if ! printf '%s' "$digest" | grep -Eq '^sha256:[0-9a-f]{64}$'; then
+            echo "::error::no digest for $IMAGE:$VERSION"
+            exit 1
+          fi
+          echo "digest=$digest" >> "$GITHUB_OUTPUT"
+      - uses: sigstore/cosign-installer@881c63bd87e38389154debd8331404ce7ca8a3ab
+      - name: sign the pushed digests
+        working-directory: ${{ runner.temp }}/digests
+        env:
+          IMAGE: docker.io/franshub/${{ matrix.image }}
+          DIGEST: ${{ steps.digest.outputs.digest }}
+        run: |
+          set -euo pipefail
+          cosign sign --yes "$IMAGE@$DIGEST"
+          for d in *; do
+            cosign sign --yes "$IMAGE@sha256:$d"
+          done
+      - uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8
+        with:
+          subject-name: docker.io/franshub/${{ matrix.image }}
+          subject-digest: ${{ steps.digest.outputs.digest }}
+          push-to-registry: true

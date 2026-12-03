@@ -168,6 +168,11 @@ configured, `403 {"error":"origin not allowed","details":[]}` with static tokens
 `fastmock_admin_auth_failures_total{reason="origin"}`. Non-browser clients do not send `Origin` and are not
 affected.
 
+With `FASTMOCK_AUTH_DISABLED=true` the same-origin exception does not apply, and browser requests (those with a
+`Sec-Fetch-Site` header) must also address the admin port by an IP address, `localhost` (or a `*.localhost`
+name) or the host of an origin in `FASTMOCK_ADMIN_ALLOWED_ORIGINS`. A page that points its own host name at the
+admin port is therefore refused even for reads, which carry no `Origin` header.
+
 The UI is a static application served from the admin port. With token login it authenticates every call with
 the bearer token, which it keeps only in the tab's session storage. With [OIDC sign-in](#oidc-sign-in) it uses the
 session cookie and sends the `X-FastMock-Request` header on changes. It is delivered
@@ -432,6 +437,10 @@ run pods with:
 - the admin token file and secrets mounted read-only with mode `0440`;
 - separate Services for data and admin ports, so they can be exposed and restricted separately;
 - optional NetworkPolicies for ingress, egress and the bundled databases.
+
+The operator creates and updates only objects that do not exist yet or that the `FastMock` controls, passes the
+server only the environment keys it rendered, and uses referenced Secrets and ConfigMaps only when they carry
+the label `fastmock.franshub.io/allow-mount: "true"` ([Operator: Policies](operator.md#policies)).
 
 FastMock sends no telemetry anywhere unless you configure an OTLP endpoint.
 

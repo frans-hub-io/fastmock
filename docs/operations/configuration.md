@@ -213,10 +213,11 @@ always see the original request. See [Security: redaction](security.md#redaction
 
 Default `FASTMOCK_CALLBACK_DENIED_CIDRS`: `127.0.0.0/8`, `::1/128`, `::/128`, `::ffff:127.0.0.0/104`,
 `::ffff:169.254.0.0/112`, `::ffff:0.0.0.0/104`, `169.254.0.0/16`, `fe80::/10`, `fd00:ec2::254/128`,
-`100.100.100.200/32`, `0.0.0.0/8`, `224.0.0.0/4`, `ff00::/8` (loopback, link-local including cloud metadata
-endpoints, unspecified and multicast). Unspecified and multicast addresses are refused even if you replace the
-list, and IPv4 addresses embedded in IPv6 (IPv4-mapped, NAT64 `64:ff9b::/96`, 6to4 `2002::/16`, IPv4-compatible)
-are checked as IPv4. Private ranges such as `10.0.0.0/8` are allowed by default because callbacks usually go to
+`fd20:ce::254/128`, `100.100.100.200/32`, `168.63.129.16/32`, `192.0.0.192/32`, `0.0.0.0/8`, `224.0.0.0/4`,
+`ff00::/8` (loopback, link-local and other cloud metadata and host endpoints, unspecified and multicast).
+Unspecified and multicast addresses are refused even if you replace the list, and IPv4 addresses embedded in IPv6
+(IPv4-mapped, IPv4-translated `::ffff:0:0/96`, NAT64 `64:ff9b::/96`, 6to4 `2002::/16`, IPv4-compatible) are
+checked as IPv4. Private ranges such as `10.0.0.0/8` are allowed by default because callbacks usually go to
 services in the same cluster; use `FASTMOCK_CALLBACK_ALLOWED_HOSTS` to narrow them.
 
 Outgoing requests never follow redirects, never use an HTTP proxy from the environment, and refuse URLs with

@@ -501,6 +501,12 @@ async fn results_are_bounded_and_secrets_masked() {
     let found = h
         .ok(VIEWER, "find_requests", json!({"maxBodyBytes": 100}))
         .await;
+    assert_eq!(
+        found.as_object().unwrap().keys().next().map(String::as_str),
+        Some("untrustedContent"),
+        "{found}"
+    );
+    assert_eq!(found["untrustedContent"], true);
     let e = &found["requests"][0];
     assert!(
         e["body"].as_str().unwrap().contains("truncated")
@@ -520,7 +526,32 @@ async fn results_are_bounded_and_secrets_masked() {
         one["responseBody"].as_str().unwrap().len() < 17_000,
         "{one}"
     );
-    let stub_id = h.ok(VIEWER, "list_stubs", json!({})).await["stubs"][0]["id"].clone();
+    assert_eq!(one["untrustedContent"], true, "{one}");
+    let listed = h.ok(VIEWER, "list_stubs", json!({})).await;
+    assert!(listed.get("untrustedContent").is_none(), "{listed}");
+    let (_, tools) = h
+        .raw(
+            Some(VIEWER),
+            None,
+            json!({"jsonrpc": "2.0", "id": 3, "method": "tools/list"}),
+        )
+        .await;
+    let tools = tools["result"]["tools"].as_array().unwrap();
+    let described = |n: &str| {
+        tools
+            .iter()
+            .find(|t| t["name"] == n)
+            .map(|t| {
+                t["description"]
+                    .as_str()
+                    .unwrap()
+                    .contains("untrustedContent")
+            })
+            .unwrap()
+    };
+    assert!(described("find_requests") && described("get_request"));
+    assert!(!described("list_stubs"));
+    let stub_id = listed["stubs"][0]["id"].clone();
     let viewed = h.ok(VIEWER, "get_stub", json!({"id": stub_id})).await;
     assert!(
         !viewed.to_string().contains("secret-value-123"),

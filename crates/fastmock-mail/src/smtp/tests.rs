@@ -59,6 +59,7 @@ struct Fixture {
     tls: Option<Tls>,
     tokens: Option<Arc<dyn TokenCheck>>,
     chaos: Option<Arc<MailChaos>>,
+    data_budget: Option<usize>,
 }
 
 impl Fixture {
@@ -72,6 +73,7 @@ impl Fixture {
             tls: None,
             tokens: None,
             chaos: None,
+            data_budget: None,
         }
     }
 
@@ -99,12 +101,16 @@ impl Fixture {
             domains,
             ["billing", "crm", "ops"].map(String::from).into(),
         );
-        Arc::new(SmtpServer::new(
+        let srv = SmtpServer::new(
             Arc::new(svc),
             self.tls.as_ref().map(|t| t.server.clone()),
             self.tokens.clone(),
             self.chaos.clone(),
-        ))
+        );
+        Arc::new(match self.data_budget {
+            Some(b) => srv.with_data_budget(b),
+            None => srv,
+        })
     }
 }
 
@@ -430,6 +436,48 @@ async fn size_limits() {
     c.send(b"Subject: ok\r\n\r\nfits\r\n.\r\n").await;
     assert_eq!(c.code().await, 250);
     assert_eq!(messages(&srv).await.len(), 1);
+}
+
+#[tokio::test]
+async fn messages_beyond_the_shared_data_budget_are_deferred() {
+    let mut f = Fixture::new();
+    f.cfg.max_message_bytes = 64 * 1024;
+    f.data_budget = Some(8 * 1024);
+    let srv = f.server();
+    let (mut a, _ha) = connect(&srv).await;
+    let (mut b, _hb) = connect(&srv).await;
+    for c in [&mut a, &mut b] {
+        c.expect("EHLO a.example", 250).await;
+        c.expect("MAIL FROM:<x@example.com>", 250).await;
+        c.expect("RCPT TO:<a@crm.example.test>", 250).await;
+        c.expect("DATA", 354).await;
+    }
+    let lines = |c: u8| {
+        let mut v = Vec::new();
+        for _ in 0..64 {
+            v.extend_from_slice(&[c; 98]);
+            v.extend_from_slice(b"\r\n");
+        }
+        v
+    };
+    a.send(&lines(b'x')).await;
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    let mut big = lines(b'y');
+    big.extend_from_slice(b".\r\n");
+    b.send(&big).await;
+    let (_, l) = b.reply().await;
+    assert_eq!(
+        l[0],
+        "452 4.3.1 Insufficient system storage, try again later"
+    );
+    a.send(b".\r\n").await;
+    assert_eq!(a.code().await, 250);
+    b.expect("MAIL FROM:<x@example.com>", 250).await;
+    b.expect("RCPT TO:<a@crm.example.test>", 250).await;
+    b.expect("DATA", 354).await;
+    b.send(&big).await;
+    assert_eq!(b.code().await, 250);
+    assert_eq!(messages(&srv).await.len(), 2);
 }
 
 #[tokio::test]

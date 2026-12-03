@@ -70,8 +70,11 @@ fn web_url(raw: &str) -> Option<String> {
 
 fn trim_url(u: &str) -> &str {
     let mut u = u.trim_end_matches(['.', ',', ';', ':', '!', '?', '\'', '"']);
-    while u.ends_with(')') && u.matches('(').count() < u.matches(')').count() {
+    let open = u.bytes().filter(|b| *b == b'(').count();
+    let mut close = u.bytes().filter(|b| *b == b')').count();
+    while u.ends_with(')') && open < close {
         u = u[..u.len() - 1].trim_end_matches(['.', ',', ';', ':', '!', '?']);
+        close -= 1;
     }
     u
 }
@@ -173,6 +176,21 @@ impl CodePattern {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn closing_parentheses_are_trimmed_in_linear_time() {
+        let text = format!("http://a{}", ")".repeat(MAX_SCAN_BYTES));
+        let started = std::time::Instant::now();
+        let l = links(Some(&text), None);
+        assert_eq!(l.len(), 1);
+        assert_eq!(l[0].url, "http://a");
+        assert_eq!(trim_url("http://a/(b)).,"), "http://a/(b)");
+        assert!(
+            started.elapsed() < std::time::Duration::from_secs(5),
+            "{:?}",
+            started.elapsed()
+        );
+    }
 
     #[test]
     fn links_from_anchors_text_and_visible_html() {

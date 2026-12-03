@@ -459,7 +459,7 @@ dependencies = [
 
 [[package]]
 name = "fastmock-core"
-version = "0.1.0"
+version = "0.1.0-dev15"
 dependencies = [
  "anyhow",
  "async-trait",
@@ -491,7 +491,7 @@ dependencies = [
 
 [[package]]
 name = "fastmock-mail"
-version = "0.1.0"
+version = "0.1.0-dev15"
 dependencies = [
  "aho-corasick",
  "anyhow",

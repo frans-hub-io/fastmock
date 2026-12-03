@@ -192,6 +192,8 @@ pub(crate) struct Session<'a> {
     bad_commands: u32,
     commands: u32,
     pub(crate) messages: u32,
+    /// The share of the server's data budget that the message being received holds.
+    data_permit: Option<tokio::sync::OwnedSemaphorePermit>,
 }
 
 fn is_ascii(s: &str) -> bool {
@@ -243,6 +245,7 @@ impl<'a> Session<'a> {
             transcript: Transcript::default(),
             bad_commands: 0,
             commands: 0,
+            data_permit: None,
             messages: 0,
         }
     }
@@ -746,13 +749,17 @@ impl<'a> Session<'a> {
         let mut dec = self.srv.codec.body_decoder();
         let mut body = Vec::new();
         let mut dropped = 0usize;
+        let mut no_room = false;
         loop {
             if !self.rbuf.is_empty() {
                 let (n, done) = dec.feed(&self.rbuf, &mut body);
                 self.rbuf.drain(..n);
-                if body.len() > max {
+                if !no_room && body.len() <= max && !self.charge(body.len()) {
+                    no_room = true;
+                }
+                if body.len() > max || no_room {
                     dropped += body.len();
-                    body.clear();
+                    body = Vec::new();
                 }
                 if done {
                     break;
@@ -763,7 +770,15 @@ impl<'a> Session<'a> {
         }
         let size = dropped + body.len();
         self.client_line(&format!("(message: {size} bytes)"));
+        if no_room {
+            self.data_permit = None;
+            rejected("busy");
+            self.txn = None;
+            self.reply(452, "4.3.1", "Insufficient system storage, try again later");
+            return Ok(true);
+        }
         if dropped > 0 {
+            self.data_permit = None;
             rejected("size");
             self.txn = None;
             self.reply(
@@ -773,8 +788,33 @@ impl<'a> Session<'a> {
             );
             return Ok(true);
         }
-        self.finish(body).await?;
+        let done = self.finish(body).await;
+        self.data_permit = None;
+        done?;
         Ok(true)
+    }
+
+    /// Makes the message being received hold budget for `len` bytes; `false` when the server-wide
+    /// budget is used up.
+    fn charge(&mut self, len: usize) -> bool {
+        let need = len.div_ceil(1024).max(1);
+        let have = self.data_permit.as_ref().map_or(0, |p| p.num_permits());
+        if need <= have {
+            return true;
+        }
+        let Ok(more) = self
+            .srv
+            .data_budget
+            .clone()
+            .try_acquire_many_owned((need - have).min(u32::MAX as usize) as u32)
+        else {
+            return false;
+        };
+        match self.data_permit.as_mut() {
+            Some(p) => p.merge(more),
+            None => self.data_permit = Some(more),
+        }
+        true
     }
 
     async fn bdat(&mut self, size: usize, last: bool) -> Step<bool> {
@@ -799,7 +839,12 @@ impl<'a> Session<'a> {
             .as_mut()
             .and_then(|t| t.chunks.take())
             .unwrap_or_default();
-        let keep = refusal.is_none() && chunks.len().saturating_add(size) <= max;
+        let mut keep = refusal.is_none() && chunks.len().saturating_add(size) <= max;
+        let mut no_room = false;
+        if keep && !self.charge(chunks.len() + size) {
+            keep = false;
+            no_room = true;
+        }
         let mut left = size;
         while left > 0 {
             if self.rbuf.is_empty() {
@@ -817,7 +862,15 @@ impl<'a> Session<'a> {
             self.reply(code, enh, text);
             return Ok(false);
         }
+        if no_room {
+            self.data_permit = None;
+            rejected("busy");
+            self.txn = None;
+            self.reply(452, "4.3.1", "Insufficient system storage, try again later");
+            return Ok(true);
+        }
         if !keep {
+            self.data_permit = None;
             rejected("size");
             self.txn = None;
             self.reply(
@@ -835,7 +888,9 @@ impl<'a> Session<'a> {
             return Ok(true);
         }
         self.client_line(&format!("(message: {} bytes)", chunks.len()));
-        self.finish(chunks).await?;
+        let done = self.finish(chunks).await;
+        self.data_permit = None;
+        done?;
         Ok(true)
     }
 

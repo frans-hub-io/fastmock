@@ -453,6 +453,10 @@ impl Incoming {
     }
 }
 
+/// Memory one decoded value takes while a message is decoded and converted to JSON, charged to
+/// `FASTMOCK_MAX_INFLIGHT_BODY_BYTES` before decoding.
+const DECODED_VALUE_BYTES: usize = 160;
+
 pub(crate) type FrameTx = mpsc::Sender<Result<Frame<Bytes>, std::io::Error>>;
 
 /// Pause before a stream reset so the frames sent before it reach the client (a reset discards frames
@@ -805,6 +809,22 @@ async fn call(
                 Err(f) => return early(Outcome::status(f.code, f.message)),
             }
             received(1);
+            let values = crate::grpc::decoded_values(&method.input(), &first)
+                .min(crate::grpc::MAX_DECODED_VALUES + 1);
+            let permits =
+                (values.saturating_mul(DECODED_VALUE_BYTES) / 1024 + first.len() / 1024 + 1)
+                    .min(u32::MAX as usize) as u32;
+            match app.body_budget.clone().try_acquire_many_owned(permits) {
+                Ok(p) => held.push(p),
+                Err(_) => {
+                    metrics::counter!("fastmock_requests_rejected_total", "reason" => "busy")
+                        .increment(1);
+                    return early(Outcome::status(
+                        8,
+                        "server busy: too many large requests in flight",
+                    ));
+                }
+            }
             let json = match crate::grpc::decode_message(&method, &first) {
                 Ok(j) => j,
                 Err(e) => return early(Outcome::status(13, e)),
@@ -827,6 +847,19 @@ async fn call(
                     Err(f) => return early(Outcome::status(f.code, f.message)),
                 };
                 received(1);
+                let values = crate::grpc::decoded_values(&method.input(), &payload)
+                    .min(crate::grpc::MAX_DECODED_VALUES + 1);
+                let transient = (values.saturating_mul(DECODED_VALUE_BYTES) / 1024 + 1)
+                    .min(u32::MAX as usize) as u32;
+                let Ok(_decoding) = app.body_budget.clone().try_acquire_many_owned(transient)
+                else {
+                    metrics::counter!("fastmock_requests_rejected_total", "reason" => "busy")
+                        .increment(1);
+                    return early(Outcome::status(
+                        8,
+                        "server busy: too many large requests in flight",
+                    ));
+                };
                 let json = match crate::grpc::decode_message(&method, &payload) {
                     Ok(j) => j,
                     Err(e) => return early(Outcome::status(13, e)),

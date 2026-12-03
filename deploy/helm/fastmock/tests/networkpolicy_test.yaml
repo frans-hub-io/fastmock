@@ -1,0 +1,49 @@
+suite: network policy
+templates:
+  - templates/extras.yaml
+release:
+  name: fm
+  namespace: qa
+set:
+  admin.tokensSecret.name: fastmock-admin-tokens
+  storage.mode: memory
+  networkPolicy.enabled: true
+tests:
+  - it: limits the admin port to pods of the release namespace when adminFrom is empty
+    documentSelector:
+      path: kind
+      value: NetworkPolicy
+    asserts:
+      - equal:
+          path: spec.ingress[1].ports
+          value:
+            - port: admin
+      - equal:
+          path: spec.ingress[1].from
+          value:
+            - podSelector: {}
+
+  - it: uses adminFrom for the admin port when it is set
+    documentSelector:
+      path: kind
+      value: NetworkPolicy
+    set:
+      networkPolicy.adminFrom:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: monitoring
+    asserts:
+      - equal:
+          path: spec.ingress[1].from
+          value:
+            - namespaceSelector:
+                matchLabels:
+                  kubernetes.io/metadata.name: monitoring
+
+  - it: leaves the data port open to every peer when dataFrom is empty
+    documentSelector:
+      path: kind
+      value: NetworkPolicy
+    asserts:
+      - notExists:
+          path: spec.ingress[0].from

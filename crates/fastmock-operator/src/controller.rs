@@ -7,6 +7,7 @@ use futures::StreamExt;
 use k8s_openapi::api::apps::v1::Deployment;
 use k8s_openapi::api::core::v1::{ConfigMap, Secret, Service, ServiceAccount};
 use k8s_openapi::api::policy::v1::PodDisruptionBudget;
+use k8s_openapi::apimachinery::pkg::apis::meta::v1::ObjectMeta;
 use kube::api::{Api, DeleteParams, DynamicObject, Patch, PatchParams, Preconditions};
 use kube::core::{ApiResource, GroupVersionKind, PartialObjectMeta};
 use kube::runtime::controller::Action;
@@ -44,6 +45,8 @@ pub enum Error {
     Spec(String),
     #[error("finalizer: {0}")]
     Finalizer(String),
+    #[error("{1}")]
+    Refused(&'static str, String),
 }
 
 pub struct Ctx {
@@ -69,6 +72,109 @@ where
     api.patch(name, &PatchParams::apply(MANAGER).force(), &Patch::Apply(v))
         .await?;
     Ok(())
+}
+
+/// Whether this FastMock (by uid) is the controller owner of an object.
+fn controlled_by(meta: &ObjectMeta, owner_uid: &str) -> bool {
+    !owner_uid.is_empty()
+        && meta.owner_references.as_ref().is_some_and(|refs| {
+            refs.iter()
+                .any(|r| r.uid == owner_uid && r.controller == Some(true))
+        })
+}
+
+/// Whether the object exists without being controlled by this FastMock, so the operator must leave it alone.
+async fn foreign<K>(api: &Api<K>, name: &str, owner_uid: &str) -> Result<bool, Error>
+where
+    K: Resource + Clone + DeserializeOwned + std::fmt::Debug,
+{
+    Ok(api
+        .get_metadata_opt(name)
+        .await?
+        .is_some_and(|o| !controlled_by(&o.metadata, owner_uid)))
+}
+
+/// The first object the FastMock would create or update that already exists and belongs to something else.
+async fn conflicting_object(
+    client: &Client,
+    ns: &str,
+    name: &str,
+    owner_uid: &str,
+    spec: &FastMockSpec,
+) -> Result<Option<String>, Error> {
+    let secrets: Api<Secret> = Api::namespaced(client.clone(), ns);
+    for n in [
+        format!("{name}-operator-token"),
+        format!("{name}-admin-tokens"),
+    ] {
+        if foreign(&secrets, &n, owner_uid).await? {
+            return Ok(Some(format!("Secret {n}")));
+        }
+    }
+    let cms: Api<ConfigMap> = Api::namespaced(client.clone(), ns);
+    let config = format!("{name}-config");
+    if foreign(&cms, &config, owner_uid).await? {
+        return Ok(Some(format!("ConfigMap {config}")));
+    }
+    let sas: Api<ServiceAccount> = Api::namespaced(client.clone(), ns);
+    if foreign(&sas, name, owner_uid).await? {
+        return Ok(Some(format!("ServiceAccount {name}")));
+    }
+    let deployments: Api<Deployment> = Api::namespaced(client.clone(), ns);
+    if foreign(&deployments, name, owner_uid).await? {
+        return Ok(Some(format!("Deployment {name}")));
+    }
+    let svcs: Api<Service> = Api::namespaced(client.clone(), ns);
+    let mut services = vec![name.to_string(), format!("{name}-admin")];
+    if spec.mail_on().is_some() {
+        services.push(format!("{name}-mail"));
+    }
+    for n in services {
+        if foreign(&svcs, &n, owner_uid).await? {
+            return Ok(Some(format!("Service {n}")));
+        }
+    }
+    if spec.replicas > 1 {
+        let pdbs: Api<PodDisruptionBudget> = Api::namespaced(client.clone(), ns);
+        if foreign(&pdbs, name, owner_uid).await? {
+            return Ok(Some(format!("PodDisruptionBudget {name}")));
+        }
+    }
+    if spec.route.is_some() {
+        let routes: Api<DynamicObject> =
+            Api::namespaced_with(client.clone(), ns, &http_route_resource());
+        if matches!(foreign(&routes, name, owner_uid).await, Ok(true)) {
+            return Ok(Some(format!("HTTPRoute {name}")));
+        }
+    }
+    Ok(None)
+}
+
+fn http_route_resource() -> ApiResource {
+    ApiResource::from_gvk(&GroupVersionKind::gvk(
+        "gateway.networking.k8s.io",
+        "v1",
+        "HTTPRoute",
+    ))
+}
+
+/// Names of FastMocks must leave room for the suffixes of the derived objects (`<name>-admin` is a
+/// Service, so a DNS-1035 label of at most 63 characters).
+pub const MAX_NAME_LEN: usize = 57;
+
+pub fn name_problem(name: &str) -> Option<String> {
+    let b = name.as_bytes();
+    let ok = !b.is_empty()
+        && b.len() <= MAX_NAME_LEN
+        && b[0].is_ascii_lowercase()
+        && b[b.len() - 1] != b'-'
+        && b.iter()
+            .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || *c == b'-');
+    (!ok).then(|| {
+        format!(
+            "metadata.name must start with a lowercase letter, contain only lowercase letters, digits and '-', not end with '-' and have at most {MAX_NAME_LEN} characters"
+        )
+    })
 }
 
 async fn delete_owned<K>(api: &Api<K>, name: &str, owner_uid: &str) -> Result<(), Error>
@@ -544,9 +650,9 @@ async fn reconcile_server_inner(ms: &FastMock, ctx: &Ctx) -> Result<Action, Erro
     let mut access_doc = None;
     let mut oidc_digest = None;
     let mut mail_digest = None;
-    let refusal: Option<(&str, String, Duration)> = if let Some(msg) = storage_problem(spec)
-        .or_else(|| oidc_problem(spec))
-        .map(String::from)
+    let refusal: Option<(&str, String, Duration)> = if let Some(msg) = name_problem(&name)
+        .or_else(|| storage_problem(spec).map(String::from))
+        .or_else(|| oidc_problem(spec).map(String::from))
         .or_else(|| mail_problem(spec))
     {
         Some(("InvalidSpec", msg, RESYNC))
@@ -576,7 +682,17 @@ async fn reconcile_server_inner(ms: &FastMock, ctx: &Ctx) -> Result<Action, Erro
                         match mail_secrets(&secrets, spec).await? {
                             Ok(d) => {
                                 mail_digest = d;
-                                None
+                                conflicting_object(&ctx.client, &ns, &name, &owner.uid, spec)
+                                    .await?
+                                    .map(|obj| {
+                                        (
+                                            "ResourceConflict",
+                                            format!(
+                                                "{obj} already exists and is not controlled by this FastMock; remove it or rename the FastMock"
+                                            ),
+                                            Duration::from_secs(60),
+                                        )
+                                    })
                             }
                             Err((r, m)) => Some((r, m, Duration::from_secs(60))),
                         }
@@ -597,6 +713,7 @@ async fn reconcile_server_inner(ms: &FastMock, ctx: &Ctx) -> Result<Action, Erro
     let token = match secrets
         .get_opt(&token_name)
         .await?
+        .filter(|s| controlled_by(&s.metadata, &owner_uid))
         .and_then(|s| secret_value(&s, "token"))
     {
         Some(t) => t,
@@ -711,12 +828,8 @@ async fn reconcile_route(
     name: &str,
     owner: &k8s_openapi::apimachinery::pkg::apis::meta::v1::OwnerReference,
 ) -> Option<Condition> {
-    let ar = ApiResource::from_gvk(&GroupVersionKind::gvk(
-        "gateway.networking.k8s.io",
-        "v1",
-        "HTTPRoute",
-    ));
-    let routes: Api<DynamicObject> = Api::namespaced_with(ctx.client.clone(), ns, &ar);
+    let routes: Api<DynamicObject> =
+        Api::namespaced_with(ctx.client.clone(), ns, &http_route_resource());
     let Some(route) = &ms.spec.route else {
         if let Err(e) = delete_owned(&routes, name, &owner.uid).await {
             tracing::warn!(fastmock = %name, namespace = %ns, error = %e, "removing HTTPRoute failed");
@@ -771,10 +884,27 @@ async fn document(ctx: &Ctx, ns: &str, src: &DocumentSource) -> Result<String, E
         .as_ref()
         .ok_or_else(|| Error::Spec("set inline or configMapRef".into()))?;
     let cms: Api<ConfigMap> = Api::namespaced(ctx.client.clone(), ns);
-    let cm = cms.get(&r.name).await?;
-    cm.data
-        .and_then(|d| d.get(&r.key).cloned())
-        .ok_or_else(|| Error::Spec(format!("ConfigMap {} has no key {}", r.name, r.key)))
+    let Some(cm) = cms.get_opt(&r.name).await? else {
+        return Err(Error::Refused(
+            "ConfigMapNotFound",
+            format!("referenced ConfigMap not found: {}", r.name),
+        ));
+    };
+    if !secret_allowed(cm.metadata.labels.as_ref()) {
+        return Err(Error::Refused(
+            "ConfigMapNotAllowed",
+            format!(
+                "referenced ConfigMaps must carry the label {ALLOW_MOUNT_LABEL}=true: {}",
+                r.name
+            ),
+        ));
+    }
+    cm.data.and_then(|d| d.get(&r.key).cloned()).ok_or_else(|| {
+        Error::Refused(
+            "ConfigMapNotFound",
+            format!("ConfigMap {} has no key {}", r.name, r.key),
+        )
+    })
 }
 
 #[derive(Debug, Default)]
@@ -932,10 +1062,10 @@ impl Admin<'_> {
         let status = r.status();
         let v: Value = r.json().await.unwrap_or(Value::Null);
         if status == reqwest::StatusCode::NOT_FOUND {
-            return Err(Error::AdminNotFound(format!("{status}: {v}")));
+            return Err(Error::AdminNotFound(admin_error_text(status, &v)));
         }
         if !status.is_success() {
-            return Err(Error::Admin(format!("{status}: {v}")));
+            return Err(Error::Admin(admin_error_text(status, &v)));
         }
         Ok(v)
     }
@@ -992,15 +1122,44 @@ impl Admin<'_> {
     }
 }
 
-async fn admin_for<'a>(ctx: &'a Ctx, ns: &str, server: &str) -> Result<Option<Admin<'a>>, Error> {
+pub const ADMIN_ERROR_MAX: usize = 200;
+
+/// A short description of an admin API error for logs and status: the status code and the `error` field
+/// of the body, truncated; the rest of the body is not repeated.
+pub fn admin_error_text(status: reqwest::StatusCode, body: &Value) -> String {
+    let detail: String = body["error"]
+        .as_str()
+        .unwrap_or_default()
+        .chars()
+        .filter(|c| !c.is_control())
+        .take(ADMIN_ERROR_MAX)
+        .collect();
+    if detail.is_empty() {
+        status.to_string()
+    } else {
+        format!("{status}: {detail}")
+    }
+}
+
+/// The admin client of a FastMock, with the token from `<name>-operator-token`; the Secret is trusted only
+/// when this FastMock controls it.
+async fn admin_for<'a>(
+    ctx: &'a Ctx,
+    ns: &str,
+    server: &FastMock,
+) -> Result<Option<Admin<'a>>, Error> {
+    let name = server.name_any();
+    let uid = server.metadata.uid.as_deref().unwrap_or_default();
     let secrets: Api<Secret> = Api::namespaced(ctx.client.clone(), ns);
     let Some(token) = secrets
-        .get_opt(&format!("{server}-operator-token"))
+        .get_opt(&format!("{name}-operator-token"))
         .await?
+        .filter(|s| controlled_by(&s.metadata, uid))
         .and_then(|s| secret_value(&s, "token"))
     else {
         return Ok(None);
     };
+    let server = name.as_str();
     let base = ctx
         .admin_url_template
         .replace("{name}", server)
@@ -1226,7 +1385,7 @@ async fn sync_api(api: Arc<MockApi>, ctx: &Ctx) -> Result<Action, Error> {
             && s.metadata.deletion_timestamp.is_none()
     });
     let admin = match &server {
-        Some(_) => admin_for(ctx, &ns, server_name).await?,
+        Some(s) => admin_for(ctx, &ns, s).await?,
         None => None,
     };
     let (Some(server), Some(admin)) = (server, admin) else {
@@ -1296,18 +1455,23 @@ async fn sync_api(api: Arc<MockApi>, ctx: &Ctx) -> Result<Action, Error> {
     let inputs = match resolve_inputs(ctx, &ns, &api.spec).await {
         Ok(i) => i,
         Err(e) => {
+            let reason = match &e {
+                Error::Refused(r, _) => r,
+                _ => "SyncFailed",
+            };
             let st = make(
                 base.imported_stubs,
                 base.warnings.clone(),
                 String::new(),
                 base.last_sync_time.clone(),
                 false,
-                "SyncFailed",
+                reason,
                 &e.to_string(),
             );
             write_status(&apis, &name, prev, &st).await?;
             return match e {
                 Error::Spec(_) => Ok(Action::requeue(RESYNC)),
+                Error::Refused(..) => Ok(Action::requeue(Duration::from_secs(60))),
                 e => Err(e),
             };
         }
@@ -1449,14 +1613,14 @@ async fn cleanup_api(api: Arc<MockApi>, ctx: &Ctx) -> Result<Action, Error> {
     let name = api.name_any();
     let server_name = &api.spec.server_ref.name;
     let servers: Api<FastMock> = Api::namespaced(ctx.client.clone(), &ns);
-    match servers.get_opt(server_name).await? {
-        Some(s) if s.metadata.deletion_timestamp.is_none() => {}
+    let server = match servers.get_opt(server_name).await? {
+        Some(s) if s.metadata.deletion_timestamp.is_none() => s,
         _ => {
             tracing::info!(mockapi = %name, namespace = %ns, server = %server_name, "FastMock is gone; releasing MockApi without stub cleanup");
             return Ok(Action::await_change());
         }
-    }
-    let Some(admin) = admin_for(ctx, &ns, server_name).await? else {
+    };
+    let Some(admin) = admin_for(ctx, &ns, &server).await? else {
         tracing::info!(mockapi = %name, namespace = %ns, server = %server_name, "operator token is gone; releasing MockApi without stub cleanup");
         return Ok(Action::await_change());
     };
@@ -1520,6 +1684,17 @@ pub fn servers_using(servers: &[Arc<FastMock>], ns: &str, name: &str) -> Vec<Obj
         .collect()
 }
 
+/// The FastMock controlling a generated object, so that edits to it are reverted at once.
+pub fn controlling_fastmock(meta: &ObjectMeta) -> Option<ObjectRef<FastMock>> {
+    let r = meta
+        .owner_references
+        .as_ref()?
+        .iter()
+        .find(|r| r.controller == Some(true))?;
+    (r.kind == "FastMock" && r.api_version.starts_with("fastmock.franshub.io/"))
+        .then(|| ObjectRef::new(&r.name).within(meta.namespace.as_deref().unwrap_or_default()))
+}
+
 /// The MockApis of the FastMock whose Deployment changed. Pod restarts and rollouts show up there, so an
 /// in-memory server gets its stubs back within seconds instead of at the resync.
 pub fn apis_using(apis: &[Arc<MockApi>], ns: &str, server: &str) -> Vec<ObjectRef<MockApi>> {
@@ -1553,6 +1728,12 @@ pub async fn run(ctx: Arc<Ctx>, namespace: Option<String>) {
     )
     .default_backoff()
     .touched_objects();
+    let generated_config_maps = watcher(
+        api_in::<PartialObjectMeta<ConfigMap>>(&client, &namespace),
+        managed.clone(),
+    )
+    .default_backoff()
+    .touched_objects();
     let mounted = watcher::Config::default().labels(&format!("{ALLOW_MOUNT_LABEL}=true"));
     let config_maps = watcher(
         api_in::<PartialObjectMeta<ConfigMap>>(&client, &namespace),
@@ -1570,6 +1751,9 @@ pub async fn run(ctx: Arc<Ctx>, namespace: Option<String>) {
     let cm_refs = server_reader.clone();
     let server_ctrl = Controller::for_stream(server_events, server_reader)
         .owns(deps, managed)
+        .watches_stream(generated_config_maps, |cm: PartialObjectMeta<ConfigMap>| {
+            controlling_fastmock(&cm.metadata)
+        })
         .watches_stream(config_maps, move |cm: PartialObjectMeta<ConfigMap>| {
             servers_using(
                 &cm_refs.state(),
@@ -1937,9 +2121,14 @@ mod tests {
             "metadata": {"name": "a", "namespace": NS}, "spec": {"serverRef": {"name": SERVER}}})
     }
 
+    fn owned_by(uid: &str) -> Value {
+        json!([{"apiVersion": "fastmock.franshub.io/v1alpha1", "kind": "FastMock", "name": SERVER,
+            "uid": uid, "controller": true, "blockOwnerDeletion": true}])
+    }
+
     fn deployment_json(replicas: i32, updated: i32, ready: i32) -> Value {
         json!({"apiVersion": "apps/v1", "kind": "Deployment",
-            "metadata": {"name": SERVER, "namespace": NS, "generation": 2},
+            "metadata": {"name": SERVER, "namespace": NS, "generation": 2, "ownerReferences": owned_by("srv-uid")},
             "spec": {"replicas": 1, "selector": {"matchLabels": {"app": SERVER}}, "template": {}},
             "status": {"observedGeneration": 2, "replicas": replicas, "updatedReplicas": updated,
                 "readyReplicas": ready, "availableReplicas": ready}})
@@ -1955,7 +2144,8 @@ mod tests {
             Some((
                 200,
                 json!({"apiVersion": "v1", "kind": "Secret",
-                    "metadata": {"name": format!("{SERVER}-operator-token"), "namespace": NS},
+                    "metadata": {"name": format!("{SERVER}-operator-token"), "namespace": NS,
+                        "ownerReferences": owned_by("srv-uid")},
                     "data": {"token": "dG9r"}}),
             ))
         } else if call.starts_with(&format!("PATCH {fm}/mockapis/a/status")) {
@@ -2761,6 +2951,249 @@ mod tests {
         let b = applied_checksum("dHdv").await;
         assert_eq!(a, applied_checksum("b25l").await);
         assert_ne!(a, b);
+    }
+
+    fn plain_server() -> FastMock {
+        let mut fm = FastMock::new(
+            SERVER,
+            FastMockSpec {
+                replicas: 1,
+                storage: crate::crd::StorageSpec {
+                    mode: "memory".into(),
+                    ..Default::default()
+                },
+                ..Default::default()
+            },
+        );
+        fm.metadata.namespace = Some(NS.into());
+        fm.metadata.uid = Some("srv-uid".into());
+        fm.metadata.generation = Some(1);
+        fm
+    }
+
+    fn object_patches(calls: &Calls) -> Vec<String> {
+        calls
+            .lock()
+            .unwrap()
+            .iter()
+            .map(|(c, _)| c.clone())
+            .filter(|c| c.starts_with("PATCH") && !c.contains("/status"))
+            .collect()
+    }
+
+    async fn reconcile_with(extra: Value, path: String) -> (Value, Vec<String>) {
+        let (base, calls) = mock(Arc::new(move |call: &str, body: &Value| {
+            if call == format!("GET {path}") {
+                return (200, extra.clone());
+            }
+            echo_kube(call, body, &Value::Null)
+        }))
+        .await;
+        let ctx = test_ctx(&base);
+        reconcile_server_inner(&plain_server(), &ctx).await.unwrap();
+        (written_status(&calls, "fastmocks"), object_patches(&calls))
+    }
+
+    #[tokio::test]
+    async fn an_existing_object_of_someone_else_is_not_taken_over() {
+        let svc = json!({"apiVersion": "v1", "kind": "Service",
+            "metadata": {"name": format!("{SERVER}-admin"), "namespace": NS, "uid": "svc-uid"},
+            "spec": {"selector": {"app": "billing"}}});
+        let (st, patches) = reconcile_with(
+            svc,
+            format!("/api/v1/namespaces/{NS}/services/{SERVER}-admin"),
+        )
+        .await;
+        let ready = condition_of(&st, "Ready");
+        assert_eq!(ready["status"], "False", "{st}");
+        assert_eq!(ready["reason"], "ResourceConflict", "{st}");
+        assert!(
+            ready["message"]
+                .as_str()
+                .unwrap()
+                .contains(&format!("Service {SERVER}-admin")),
+            "{st}"
+        );
+        assert!(patches.is_empty(), "nothing may be applied: {patches:?}");
+    }
+
+    #[tokio::test]
+    async fn an_object_controlled_by_another_fastmock_is_a_conflict() {
+        let cm = json!({"apiVersion": "v1", "kind": "ConfigMap",
+            "metadata": {"name": format!("{SERVER}-config"), "namespace": NS, "ownerReferences": owned_by("other-uid")},
+            "data": {"FASTMOCK_AUTH_DISABLED": "true"}});
+        let (st, patches) = reconcile_with(
+            cm,
+            format!("/api/v1/namespaces/{NS}/configmaps/{SERVER}-config"),
+        )
+        .await;
+        let ready = condition_of(&st, "Ready");
+        assert_eq!(ready["reason"], "ResourceConflict", "{st}");
+        assert!(
+            ready["message"]
+                .as_str()
+                .unwrap()
+                .contains(&format!("ConfigMap {SERVER}-config")),
+            "{st}"
+        );
+        assert!(patches.is_empty(), "nothing may be applied: {patches:?}");
+    }
+
+    #[tokio::test]
+    async fn objects_controlled_by_the_fastmock_are_updated() {
+        let svc = json!({"apiVersion": "v1", "kind": "Service",
+            "metadata": {"name": format!("{SERVER}-admin"), "namespace": NS, "ownerReferences": owned_by("srv-uid")}});
+        let (st, patches) = reconcile_with(
+            svc,
+            format!("/api/v1/namespaces/{NS}/services/{SERVER}-admin"),
+        )
+        .await;
+        let ready = condition_of(&st, "Ready");
+        assert_ne!(ready["reason"], "ResourceConflict", "{st}");
+        assert!(
+            patches.iter().any(|c| c.contains("/deployments/")),
+            "{patches:?}"
+        );
+        assert!(
+            patches
+                .iter()
+                .any(|c| c.contains(&format!("/services/{SERVER}-admin"))),
+            "{patches:?}"
+        );
+        assert!(
+            !patches
+                .iter()
+                .any(|c| c.contains(&format!("/secrets/{SERVER}-operator-token"))),
+            "the operator token of the server is reused: {patches:?}"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_foreign_operator_token_is_not_used() {
+        let (base, calls) = mock(Arc::new(|call: &str, _: &Value| {
+            if call == format!("GET /api/v1/namespaces/{NS}/secrets/{SERVER}-operator-token") {
+                return (
+                    200,
+                    json!({"apiVersion": "v1", "kind": "Secret",
+                        "metadata": {"name": format!("{SERVER}-operator-token"), "namespace": NS},
+                        "data": {"token": "dG9r"}}),
+                );
+            }
+            kube_objects(call).unwrap_or_else(not_found)
+        }))
+        .await;
+        let ctx = test_ctx(&base);
+        sync_api(Arc::new(mockapi(None, MockApiStatus::default())), &ctx)
+            .await
+            .unwrap();
+        assert!(admin_calls(&calls).is_empty(), "{:?}", admin_calls(&calls));
+        let st = written_status(&calls, "mockapis");
+        assert_eq!(
+            condition_of(&st, "Synced")["reason"],
+            "ServerNotReady",
+            "{st}"
+        );
+    }
+
+    async fn sync_with_document_config_map(labels: Value) -> (Value, Vec<String>) {
+        let (base, calls) = mock(Arc::new(move |call: &str, _: &Value| {
+            if call == format!("GET /api/v1/namespaces/{NS}/configmaps/wm") {
+                return (
+                    200,
+                    json!({"apiVersion": "v1", "kind": "ConfigMap",
+                        "metadata": {"name": "wm", "namespace": NS, "labels": labels},
+                        "data": {"mappings.json": "{\"mappings\": []}"}}),
+                );
+            }
+            kube_objects(call).unwrap_or_else(|| {
+                if call.starts_with("POST /__admin/") || call.starts_with("DELETE /__admin/") {
+                    (200, json!({"imported": 0}))
+                } else if call == "GET /__admin/stubs" {
+                    (200, json!({"stubs": []}))
+                } else {
+                    not_found()
+                }
+            })
+        }))
+        .await;
+        let ctx = test_ctx(&base);
+        let mut api = mockapi(None, MockApiStatus::default());
+        api.spec.wiremock = Some(DocumentSource {
+            inline: None,
+            config_map_ref: Some(crate::crd::ConfigMapKeyRef {
+                name: "wm".into(),
+                key: "mappings.json".into(),
+            }),
+        });
+        sync_api(Arc::new(api), &ctx).await.unwrap();
+        (written_status(&calls, "mockapis"), admin_calls(&calls))
+    }
+
+    #[tokio::test]
+    async fn document_config_maps_need_the_mount_label() {
+        let (st, admin) = sync_with_document_config_map(json!({})).await;
+        let synced = condition_of(&st, "Synced");
+        assert_eq!(synced["status"], "False", "{st}");
+        assert_eq!(synced["reason"], "ConfigMapNotAllowed", "{st}");
+        assert!(
+            admin.iter().all(|c| !c.starts_with("POST")),
+            "nothing may be imported: {admin:?}"
+        );
+        let (st, admin) = sync_with_document_config_map(json!({ALLOW_MOUNT_LABEL: "true"})).await;
+        assert_eq!(condition_of(&st, "Synced")["status"], "True", "{st}");
+        assert!(
+            admin
+                .iter()
+                .any(|c| c.starts_with("POST /__admin/import/wiremock")),
+            "{admin:?}"
+        );
+    }
+
+    #[test]
+    fn admin_errors_are_short_and_do_not_echo_the_body() {
+        let body =
+            json!({"error": "x".repeat(5000), "stub": {"response": {"body": "secret-looking"}}});
+        let t = admin_error_text(reqwest::StatusCode::BAD_REQUEST, &body);
+        assert!(t.starts_with("400 Bad Request: "), "{t}");
+        assert!(t.len() <= ADMIN_ERROR_MAX + 20, "{}", t.len());
+        assert!(!t.contains("secret-looking"));
+        assert_eq!(
+            admin_error_text(reqwest::StatusCode::BAD_GATEWAY, &json!({"other": 1})),
+            "502 Bad Gateway"
+        );
+    }
+
+    #[test]
+    fn names_leave_room_for_derived_objects() {
+        assert!(name_problem("payments").is_none());
+        assert!(name_problem(&format!("a{}", "b".repeat(MAX_NAME_LEN - 1))).is_none());
+        for bad in [
+            "",
+            "1payments",
+            "-payments",
+            "payments-",
+            "Payments",
+            "pay.ments",
+            &"a".repeat(MAX_NAME_LEN + 1),
+        ] {
+            assert!(name_problem(bad).is_some(), "{bad}");
+        }
+    }
+
+    #[test]
+    fn generated_config_maps_map_to_their_fastmock() {
+        let meta: ObjectMeta =
+            serde_json::from_value(json!({"name": "srv-config", "namespace": NS,
+            "ownerReferences": owned_by("srv-uid")}))
+            .unwrap();
+        assert_eq!(
+            controlling_fastmock(&meta),
+            Some(ObjectRef::new(SERVER).within(NS))
+        );
+        let other: ObjectMeta = serde_json::from_value(json!({"name": "x", "namespace": NS,
+            "ownerReferences": [{"apiVersion": "apps/v1", "kind": "Deployment", "name": "d", "uid": "u", "controller": true}]}))
+        .unwrap();
+        assert_eq!(controlling_fastmock(&other), None);
     }
 
     #[test]

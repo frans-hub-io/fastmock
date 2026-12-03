@@ -1290,3 +1290,29 @@ async fn webhook_requests_per_call_are_capped() {
     let pending = fm.app.stores.outbox.pending_count().await.unwrap();
     assert_eq!(pending, 1000, "1500 events, 1000 queued");
 }
+
+#[tokio::test]
+async fn grpc_content_type_does_not_lift_the_body_limit_on_provider_routes() {
+    let fm = server_with(StorageKind::Memory, 1 << 20, Some(64 * 1024)).await;
+    for ct in [
+        "application/grpc",
+        "application/grpc-web+proto",
+        "application/json",
+    ] {
+        let chunks = (0..64).map(|_| Ok::<_, std::io::Error>(Bytes::from(vec![b'x'; 16 * 1024])));
+        let res = send(
+            &fm.data,
+            "POST",
+            "/__mail/sendgrid/v3/mail/send",
+            &[("content-type", ct), ("authorization", "Bearer x")],
+            Body::from_stream(futures::stream::iter(chunks)),
+        )
+        .await;
+        assert_eq!(
+            res.status,
+            StatusCode::PAYLOAD_TOO_LARGE,
+            "{ct}: {}",
+            res.text()
+        );
+    }
+}

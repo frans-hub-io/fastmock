@@ -32,10 +32,68 @@ pub struct Upstream {
     pub status: u16,
     pub headers: Vec<(String, String)>,
     pub body: Bytes,
+    /// The share of `FASTMOCK_MAX_INFLIGHT_BODY_BYTES` the body holds until it has been sent.
+    pub permit: Option<BodyPermit>,
+}
+
+/// Budget permits of a buffered upstream body. The response keeps one copy in its extensions and
+/// one in its body, so the bytes stay charged until the body is written or dropped.
+#[derive(Clone)]
+pub struct BodyPermit {
+    _permit: std::sync::Arc<tokio::sync::OwnedSemaphorePermit>,
+}
+
+impl BodyPermit {
+    pub fn wrap(self, body: Body) -> Body {
+        Body::new(Held {
+            inner: body,
+            _permit: self,
+        })
+    }
+}
+
+struct Held {
+    inner: Body,
+    _permit: BodyPermit,
+}
+
+impl axum::body::HttpBody for Held {
+    type Data = Bytes;
+    type Error = axum::Error;
+
+    fn poll_frame(
+        mut self: std::pin::Pin<&mut Self>,
+        cx: &mut std::task::Context<'_>,
+    ) -> std::task::Poll<Option<Result<hyper::body::Frame<Bytes>, Self::Error>>> {
+        std::pin::Pin::new(&mut self.inner).poll_frame(cx)
+    }
+
+    fn is_end_stream(&self) -> bool {
+        self.inner.is_end_stream()
+    }
+
+    fn size_hint(&self) -> hyper::body::SizeHint {
+        self.inner.size_hint()
+    }
+}
+
+/// Error text of a proxied call refused because the in-flight body budget is used up.
+const BUSY: &str = "server busy: too many large bodies in flight";
+
+/// `.` and `..` segments, also percent-encoded or after a backslash, which URL parsing would
+/// resolve and so move the request out of the path the stub matched.
+fn has_dot_segment(path: &str) -> bool {
+    path.split(['/', '\\']).any(|seg| {
+        let d = seg.replace("%2e", ".").replace("%2E", ".");
+        d == "." || d == ".."
+    })
 }
 
 /// The upstream URL of a proxied request: `baseUrl` + the path without `stripPrefix` + the query.
 pub fn target_url(def: &ProxyDef, path: &str, query: Option<&str>) -> Result<reqwest::Url, String> {
+    if has_dot_segment(path) {
+        return Err("invalid upstream url: the path has a `.` or `..` segment".into());
+    }
     let rel = match &def.strip_prefix {
         Some(p) => {
             let p = p.trim_end_matches('/');
@@ -93,7 +151,7 @@ pub async fn forward(
         let name = k.as_str();
         if blocked_outbound_header(name)
             || removed.iter().any(|r| r == name)
-            || name == crate::grpc_proxy::HOPS_HEADER
+            || name.starts_with("x-fastmock-")
         {
             continue;
         }
@@ -115,7 +173,7 @@ pub async fn forward(
     let hdrs: Vec<(String, String)> = resp
         .headers()
         .iter()
-        .filter(|(k, _)| !HOP.contains(&k.as_str()))
+        .filter(|(k, _)| !HOP.contains(&k.as_str()) && !k.as_str().starts_with("x-fastmock-"))
         .map(|(k, v)| {
             (
                 k.as_str().to_string(),
@@ -131,6 +189,8 @@ pub async fn forward(
     }
     let mut resp = resp;
     let mut buf = bytes::BytesMut::new();
+    let mut permit: Option<tokio::sync::OwnedSemaphorePermit> = None;
+    let mut charged = 0usize;
     while let Some(chunk) = resp
         .chunk()
         .await
@@ -140,16 +200,43 @@ pub async fn forward(
             return Err("upstream body exceeds 16 MiB".into());
         }
         buf.extend_from_slice(&chunk);
+        let need = buf.len().div_ceil(1024);
+        if need > charged {
+            let more = app
+                .body_budget
+                .clone()
+                .try_acquire_many_owned((need - charged) as u32)
+                .map_err(|_| {
+                    metrics::counter!("fastmock_requests_rejected_total", "reason" => "busy")
+                        .increment(1);
+                    BUSY.to_string()
+                })?;
+            charged = need;
+            match permit.as_mut() {
+                Some(p) => p.merge(more),
+                None => permit = Some(more),
+            }
+        }
     }
     Ok(Upstream {
         status,
         headers: hdrs,
         body: buf.freeze(),
+        permit: permit.map(|p| BodyPermit {
+            _permit: std::sync::Arc::new(p),
+        }),
     })
 }
 
 pub fn to_response(u: Upstream) -> Response {
-    let mut r = Response::new(Body::from(u.body));
+    let body = Body::from(u.body);
+    let mut r = Response::new(match &u.permit {
+        Some(p) => p.clone().wrap(body),
+        None => body,
+    });
+    if let Some(p) = u.permit {
+        r.extensions_mut().insert(p);
+    }
     *r.status_mut() = StatusCode::from_u16(u.status).unwrap_or(StatusCode::BAD_GATEWAY);
     for (k, v) in u.headers {
         if let (Ok(n), Ok(v)) = (
@@ -165,6 +252,16 @@ pub fn to_response(u: Upstream) -> Response {
 pub fn bad_gateway(msg: &str) -> Response {
     metrics::counter!("fastmock_proxy_errors_total").increment(1);
     tracing::warn!(error = %msg, "proxying failed");
+    if msg == BUSY {
+        let mut r = (
+            StatusCode::SERVICE_UNAVAILABLE,
+            axum::Json(json!({"error": "proxy failed", "detail": "server busy"})),
+        )
+            .into_response();
+        r.headers_mut()
+            .insert("retry-after", HeaderValue::from_static("1"));
+        return r;
+    }
     let reason = if msg.starts_with("blocked by egress policy") {
         "blocked by egress policy"
     } else if msg.starts_with("proxy loop") {
@@ -364,5 +461,41 @@ pub fn recorded_stub(
         enabled: true,
         updated_at: None,
         ..Default::default()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn def(base: &str) -> ProxyDef {
+        ProxyDef {
+            base_url: base.into(),
+            additional_headers: Default::default(),
+            remove_headers: vec![],
+            strip_prefix: Some("/public".into()),
+        }
+    }
+
+    #[test]
+    fn dot_segments_never_leave_the_matched_path() {
+        let d = def("http://backend.example.com/api/v1");
+        assert_eq!(
+            target_url(&d, "/public/items/1", Some("a=1"))
+                .unwrap()
+                .as_str(),
+            "http://backend.example.com/api/v1/items/1?a=1"
+        );
+        for p in [
+            "/public/../admin/x",
+            "/public/%2e%2e/admin/x",
+            "/public/%2E%2e/admin",
+            "/public/..\\admin",
+            "/public/./x",
+            "/public/x/..",
+        ] {
+            assert!(target_url(&d, p, None).is_err(), "{p}");
+        }
+        assert!(target_url(&d, "/public/a..b/.x/x.", None).is_ok());
     }
 }

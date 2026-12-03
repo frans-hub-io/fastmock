@@ -330,7 +330,11 @@ pub fn deployment(
     image: &str,
     checksum: &str,
 ) -> Value {
-    let mut env = vec![];
+    let config = format!("{name}-config");
+    let mut env: Vec<Value> = env_map(name, spec)
+        .into_keys()
+        .map(|k| json!({"name": k, "valueFrom": {"configMapKeyRef": {"name": config, "key": k}}}))
+        .collect();
     if spec.storage.mode == "postgres" {
         if let Some(d) = &spec.storage.database {
             env.push(secret_env("FASTMOCK_DATABASE_URL", d));
@@ -353,7 +357,7 @@ pub fn deployment(
     let mut mounts =
         vec![json!({"name": "admin-tokens", "mountPath": "/etc/fastmock/admin", "readOnly": true})];
     let mut volumes = vec![
-        json!({"name": "admin-tokens", "secret": {"secretName": format!("{name}-admin-tokens"), "defaultMode": 0o440}}),
+        json!({"name": "admin-tokens", "secret": {"secretName": format!("{name}-admin-tokens"), "items": [{"key": "tokens", "path": "tokens"}], "defaultMode": 0o440}}),
     ];
     if let Some(s) = &spec.secrets_secret {
         mounts.push(
@@ -405,7 +409,6 @@ pub fn deployment(
                         "name": "fastmock",
                         "image": image,
                         "args": ["serve"],
-                        "envFrom": [{"configMapRef": {"name": format!("{name}-config")}}],
                         "env": env,
                         "ports": ports,
                         "securityContext": {"runAsNonRoot": true, "allowPrivilegeEscalation": false, "readOnlyRootFilesystem": true, "capabilities": {"drop": ["ALL"]}},
@@ -477,7 +480,13 @@ mod tests {
         let c = &d["spec"]["template"]["spec"]["containers"][0];
         assert_eq!(c["image"], "img:2");
         assert_eq!(c["securityContext"]["readOnlyRootFilesystem"], true);
-        assert_eq!(c["env"][0]["valueFrom"]["secretKeyRef"]["name"], "db");
+        let db = c["env"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|e| e["name"] == "FASTMOCK_DATABASE_URL")
+            .unwrap();
+        assert_eq!(db["valueFrom"]["secretKeyRef"]["name"], "db");
         assert_eq!(
             d["spec"]["template"]["spec"]["automountServiceAccountToken"],
             false
@@ -490,6 +499,82 @@ mod tests {
         let vols = d["spec"]["template"]["spec"]["volumes"].as_array().unwrap();
         assert!(vols.iter().all(|v| v["name"] != "access"));
         assert!(vols.iter().all(|v| v["name"] != "tmp"));
+    }
+
+    #[test]
+    fn only_rendered_config_keys_reach_the_container() {
+        let spec = FastMockSpec {
+            env: BTreeMap::from([("FASTMOCK_JOURNAL_RETENTION".into(), "6h".into())]),
+            storage: StorageSpec {
+                mode: "postgres".into(),
+                database: Some(SecretKeyRef {
+                    name: "db".into(),
+                    key: "url".into(),
+                }),
+                valkey: Some(SecretKeyRef {
+                    name: "vk".into(),
+                    key: "url".into(),
+                }),
+                valkey_prefix: None,
+            },
+            ..Default::default()
+        };
+        let rendered = env_map("m", &spec);
+        let d = deployment("m", "ns", &owner(), &spec, "img:1", "abc");
+        let c = &d["spec"]["template"]["spec"]["containers"][0];
+        assert!(c.get("envFrom").is_none(), "{c}");
+        let keys: Vec<String> = c["env"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|e| e["valueFrom"]["configMapKeyRef"].is_object())
+            .map(|e| {
+                let r = &e["valueFrom"]["configMapKeyRef"];
+                assert_eq!(r["name"], "m-config");
+                assert_eq!(r["key"], e["name"]);
+                assert!(e.get("value").is_none());
+                e["name"].as_str().unwrap().to_string()
+            })
+            .collect();
+        assert_eq!(keys, rendered.keys().cloned().collect::<Vec<_>>());
+        let names: Vec<&str> = c["env"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|e| e["name"].as_str().unwrap())
+            .collect();
+        let unique: std::collections::BTreeSet<&str> = names.iter().copied().collect();
+        assert_eq!(unique.len(), names.len(), "{names:?}");
+        assert!(names.contains(&"FASTMOCK_DATABASE_URL"));
+        let cm = config_map("m", "ns", &owner(), &rendered);
+        assert_eq!(cm["data"], json!(rendered));
+    }
+
+    #[test]
+    fn admin_tokens_mount_only_the_tokens_key() {
+        let d = deployment(
+            "m",
+            "ns",
+            &owner(),
+            &FastMockSpec::default(),
+            "img:1",
+            "abc",
+        );
+        let vol = d["spec"]["template"]["spec"]["volumes"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|v| v["name"] == "admin-tokens")
+            .unwrap()
+            .clone();
+        assert_eq!(
+            vol["secret"],
+            json!({"secretName": "m-admin-tokens", "items": [{"key": "tokens", "path": "tokens"}], "defaultMode": 0o440})
+        );
+        assert_eq!(
+            env_map("m", &FastMockSpec::default())["FASTMOCK_ADMIN_TOKENS_FILE"],
+            "/etc/fastmock/admin/tokens"
+        );
     }
 
     #[test]

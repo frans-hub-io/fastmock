@@ -683,6 +683,36 @@ const STRIPPED_COOKIES: &[&str] = &[
     "fastmock_login",
 ];
 
+/// Removes `Set-Cookie` headers for the admin session and login cookies from a data-plane response:
+/// cookies ignore ports, so a stub or a proxied upstream could otherwise replace the admin session
+/// of a browser that uses the same host name for both ports.
+pub fn strip_admin_set_cookies(headers: &mut HeaderMap) {
+    let admin = |v: &header::HeaderValue| {
+        let b = v.as_bytes();
+        let end = b
+            .iter()
+            .position(|c| *c == b'=' || *c == b';')
+            .unwrap_or(b.len());
+        let name = b[..end].trim_ascii();
+        STRIPPED_COOKIES
+            .iter()
+            .any(|c| c.as_bytes().eq_ignore_ascii_case(name))
+    };
+    if !headers.get_all(header::SET_COOKIE).iter().any(admin) {
+        return;
+    }
+    let kept: Vec<header::HeaderValue> = headers
+        .get_all(header::SET_COOKIE)
+        .iter()
+        .filter(|v| !admin(v))
+        .cloned()
+        .collect();
+    headers.remove(header::SET_COOKIE);
+    for v in kept {
+        headers.append(header::SET_COOKIE, v);
+    }
+}
+
 /// Removes the admin session cookies from a data-plane request: cookies ignore ports, so a browser
 /// sends them to the mock port of the same host as well, where stubs could echo or forward them.
 /// Headers are read as bytes; a `Cookie` header with an unparsable pair is dropped whole.
@@ -855,6 +885,31 @@ mod tests {
         strip_admin_cookies(&mut other);
         assert_eq!(other.get(header::COOKIE).unwrap(), "x=1;y=2");
         assert_eq!(cookie_value(&h, "a"), Some("1"));
+    }
+
+    #[test]
+    fn data_plane_responses_cannot_set_admin_cookies() {
+        let mut h = HeaderMap::new();
+        for v in [
+            "__Host-fastmock_session=attacker; Path=/; Secure; HttpOnly",
+            "app=1; Path=/",
+            " FASTMOCK_LOGIN = x",
+            "fastmock_session",
+            "other=2",
+        ] {
+            h.append(header::SET_COOKIE, HeaderValue::from_static(v));
+        }
+        strip_admin_set_cookies(&mut h);
+        let left: Vec<_> = h
+            .get_all(header::SET_COOKIE)
+            .iter()
+            .map(|v| v.to_str().unwrap())
+            .collect();
+        assert_eq!(left, ["app=1; Path=/", "other=2"]);
+        let mut none = HeaderMap::new();
+        none.insert(header::SET_COOKIE, HeaderValue::from_static("a=1"));
+        strip_admin_set_cookies(&mut none);
+        assert_eq!(none.get(header::SET_COOKIE).unwrap(), "a=1");
     }
 
     #[test]

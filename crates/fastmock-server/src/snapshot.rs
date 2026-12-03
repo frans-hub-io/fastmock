@@ -110,6 +110,7 @@ fn to_stub(app: &AppState, e: &JournalEntry, rec: &crate::proxy::Recording) -> S
         status: e.status,
         headers: response_headers(e),
         body: bytes::Bytes::from(e.response_body.clone()),
+        permit: None,
     };
     let body = bytes::Bytes::from(e.body.clone());
     let query = (!e.query.is_empty()).then_some(e.query.as_str());

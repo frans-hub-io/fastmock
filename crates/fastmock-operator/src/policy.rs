@@ -29,9 +29,34 @@ const DENIED_ENV: &[&str] = &[
     "FASTMOCK_MAIL_TLS_CERT_FILE",
     "FASTMOCK_MAIL_TLS_KEY_FILE",
     "FASTMOCK_MAIL_SMTP_USERS",
+    "FASTMOCK_CONTRACT_SECRETS",
+    "FASTMOCK_REDACT_HEADERS",
+    "FASTMOCK_REDACT_JSON_KEYS",
+    "FASTMOCK_OUTBOUND_CA_FILE",
+    "FASTMOCK_CAPTURE_SOURCES_FILE",
+    "HTTP_PROXY",
+    "HTTPS_PROXY",
+    "ALL_PROXY",
+    "NO_PROXY",
+    "SSL_CERT_FILE",
+    "SSL_CERT_DIR",
 ];
 
-const DENIED_ENV_PREFIXES: &[&str] = &["FASTMOCK_SECRET_", "FASTMOCK_OIDC_", "LD_"];
+const DENIED_ENV_PREFIXES: &[&str] = &[
+    "FASTMOCK_SECRET_",
+    "FASTMOCK_OIDC_",
+    "FASTMOCK_TLS_",
+    "FASTMOCK_DATABASE_SSL_",
+    "LD_",
+];
+
+/// Certificate, key and CA files of outgoing TLS connections (`FASTMOCK_<CLIENT>_TLS_*_FILE`).
+fn tls_file(key: &str) -> bool {
+    key.starts_with("FASTMOCK_")
+        && ["_TLS_CERT_FILE", "_TLS_KEY_FILE", "_TLS_CA_FILE"]
+            .iter()
+            .any(|s| key.ends_with(s))
+}
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ImagePolicy {
@@ -91,6 +116,8 @@ pub fn repository(image: &str) -> &str {
     }
 }
 
+/// Whether `image` is allowed by `prefix`. A prefix ending in `/` allows every repository below that path;
+/// any other prefix is one repository and allows only its tags and digests.
 pub fn image_matches(image: &str, prefix: &str) -> bool {
     if prefix.is_empty() || image.chars().any(char::is_whitespace) {
         return false;
@@ -101,14 +128,22 @@ pub fn image_matches(image: &str, prefix: &str) -> bool {
     let Some(rest) = image.strip_prefix(prefix) else {
         return false;
     };
-    prefix.ends_with(['/', ':', '@']) || rest.starts_with([':', '@', '/'])
+    if prefix.ends_with('/') {
+        return true;
+    }
+    if rest.contains('/') {
+        return false;
+    }
+    prefix.ends_with([':', '@']) || rest.starts_with([':', '@'])
 }
 
 pub fn denied_env_keys(env: &BTreeMap<String, String>) -> Vec<String> {
     env.keys()
         .filter(|k| {
             let u = k.trim().to_ascii_uppercase();
-            DENIED_ENV.contains(&u.as_str()) || DENIED_ENV_PREFIXES.iter().any(|p| u.starts_with(p))
+            DENIED_ENV.contains(&u.as_str())
+                || DENIED_ENV_PREFIXES.iter().any(|p| u.starts_with(p))
+                || tls_file(&u)
         })
         .cloned()
         .collect()
@@ -209,6 +244,40 @@ mod tests {
     }
 
     #[test]
+    fn repository_prefix_does_not_allow_other_repositories_or_ports() {
+        assert!(image_matches("fastmock:1", "fastmock"));
+        assert!(image_matches("fastmock@sha256:ab", "fastmock"));
+        assert!(!image_matches("fastmock/evil:1", "fastmock"));
+        assert!(!image_matches("fastmock:5000/evil:1", "fastmock"));
+        assert!(!image_matches(
+            "registry.example.com/fastmock/sub:1",
+            "registry.example.com/fastmock"
+        ));
+        assert!(!image_matches(
+            "registry.example.com:5000/fastmock:1",
+            "registry.example.com"
+        ));
+        assert!(!image_matches(
+            "registry.example.com/fastmock:1",
+            "registry.example.com"
+        ));
+        assert!(image_matches(
+            "registry.example.com/team/fastmock:1",
+            "registry.example.com/team/"
+        ));
+        assert!(!image_matches(
+            "registry.example.com:5000/team/fastmock:1",
+            "registry.example.com/"
+        ));
+        assert!(image_matches("fastmock:2", "fastmock:"));
+        assert!(!image_matches("fastmock:5000/evil", "fastmock:"));
+        let p = ImagePolicy::new("fastmock:1", "");
+        assert_eq!(p.allowed_prefixes, vec!["fastmock"]);
+        assert!(p.resolve("fastmock/evil:1").is_err());
+        assert!(p.resolve("fastmock:2").is_ok());
+    }
+
+    #[test]
     fn policy_defaults_to_repository_of_default_image() {
         let p = ImagePolicy::new("registry.example.com/fastmock:0.2.0", " ");
         assert_eq!(p.allowed_prefixes, vec!["registry.example.com/fastmock"]);
@@ -264,6 +333,54 @@ mod tests {
                 "fastmock_admin_tokens"
             ]
         );
+    }
+
+    #[test]
+    fn env_filter_rejects_settings_that_weaken_the_server() {
+        let denied: Vec<&str> = vec![
+            "FASTMOCK_CONTRACT_SECRETS",
+            "FASTMOCK_REDACT_HEADERS",
+            "fastmock_redact_json_keys",
+            "FASTMOCK_OUTBOUND_CA_FILE",
+            "FASTMOCK_TLS_CLIENT_AUTH",
+            "FASTMOCK_TLS_CLIENT_CA_FILE",
+            "FASTMOCK_TLS_CERT_FILE",
+            "FASTMOCK_TLS_KEY_FILE",
+            "FASTMOCK_KAFKA_TLS_CA_FILE",
+            "FASTMOCK_KAFKA_TLS_CERT_FILE",
+            "FASTMOCK_MQTT_TLS_KEY_FILE",
+            "FASTMOCK_AMQP_TLS_CA_FILE",
+            "FASTMOCK_VALKEY_TLS_CERT_FILE",
+            "FASTMOCK_DATABASE_SSL_MODE",
+            "FASTMOCK_DATABASE_SSL_ROOT_CERT",
+            "FASTMOCK_CAPTURE_SOURCES_FILE",
+            "FASTMOCK_SECRETS_DIR",
+            "FASTMOCK_SECRET_MAIL_WEBHOOK_KEY",
+            "HTTP_PROXY",
+            "https_proxy",
+            "All_Proxy",
+            "no_proxy",
+            "SSL_CERT_FILE",
+            "SSL_CERT_DIR",
+        ];
+        let allowed = [
+            "FASTMOCK_STUB_SECRETS",
+            "FASTMOCK_JOURNAL_RETENTION",
+            "FASTMOCK_KAFKA_BOOTSTRAP",
+            "FASTMOCK_KAFKA_SECURITY_PROTOCOL",
+            "FASTMOCK_CAPTURE_SOURCES",
+            "FASTMOCK_DATABASE_MIGRATE",
+            "FASTMOCK_MAX_BODY_BYTES",
+            "RUST_LOG",
+        ];
+        let env: BTreeMap<String, String> = denied
+            .iter()
+            .chain(allowed.iter())
+            .map(|k| (k.to_string(), "x".to_string()))
+            .collect();
+        let mut want: Vec<String> = denied.iter().map(|k| k.to_string()).collect();
+        want.sort();
+        assert_eq!(denied_env_keys(&env), want);
     }
 
     #[test]

@@ -381,6 +381,7 @@ pub struct FastMockSpec {
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub image: String,
     #[serde(default = "one")]
+    #[schemars(range(min = 0, max = 100))]
     pub replicas: i32,
     #[serde(default)]
     pub image_pull_secrets: Vec<String>,
@@ -419,6 +420,34 @@ pub struct FastMockSpec {
 
 fn one() -> i32 {
     1
+}
+
+/// The FastMock CRD with the rule on `metadata.name` that keeps the derived object names valid
+/// (`<name>-admin` is a Service name, a DNS-1035 label of at most 63 characters).
+pub fn fastmock_crd()
+-> k8s_openapi::apiextensions_apiserver::pkg::apis::apiextensions::v1::CustomResourceDefinition {
+    use k8s_openapi::apiextensions_apiserver::pkg::apis::apiextensions::v1::ValidationRule;
+    let mut crd = <FastMock as kube::CustomResourceExt>::crd();
+    for v in &mut crd.spec.versions {
+        if let Some(schema) = v
+            .schema
+            .as_mut()
+            .and_then(|s| s.open_api_v3_schema.as_mut())
+        {
+            schema.x_kubernetes_validations = Some(vec![ValidationRule {
+                rule: format!(
+                    "self.metadata.name.size() <= {} && self.metadata.name.matches('^[a-z]([-a-z0-9]*[a-z0-9])?$')",
+                    crate::controller::MAX_NAME_LEN
+                ),
+                message: Some(format!(
+                    "metadata.name must start with a lowercase letter, contain only lowercase letters, digits and '-' and have at most {} characters",
+                    crate::controller::MAX_NAME_LEN
+                )),
+                ..Default::default()
+            }]);
+        }
+    }
+    crd
 }
 
 impl FastMockSpec {
@@ -463,6 +492,7 @@ pub struct ServerRef {
 #[derive(Clone, Debug, Default, Serialize, Deserialize, JsonSchema, PartialEq)]
 #[serde(rename_all = "camelCase")]
 pub struct ConfigMapKeyRef {
+    /// ConfigMap in the namespace of the MockApi; it must carry the label `fastmock.franshub.io/allow-mount: "true"`.
     pub name: String,
     pub key: String,
 }

@@ -352,7 +352,43 @@ impl Authenticator {
         self.sso
     }
 
+    /// With authentication off, a browser request (it carries `Sec-Fetch-Site`) must name the server
+    /// by an IP address, `localhost` or the host of an allowed origin: a page on another site that
+    /// rebinds its own name to this server would otherwise read the admin API as a same-origin page.
+    fn browser_host_allowed(&self, headers: &HeaderMap) -> bool {
+        if !self.disabled || !headers.contains_key("sec-fetch-site") {
+            return true;
+        }
+        let Some(h) = headers.get(header::HOST).and_then(|h| h.to_str().ok()) else {
+            return true;
+        };
+        if self.allowed_origins.iter().any(|o| {
+            o.strip_prefix("http://")
+                .or_else(|| o.strip_prefix("https://"))
+                == Some(h)
+        }) {
+            return true;
+        }
+        let name = match h.strip_prefix('[') {
+            Some(rest) => rest.split(']').next().unwrap_or_default(),
+            None => h.rsplit_once(':').map_or(h, |(n, p)| {
+                if p.bytes().all(|b| b.is_ascii_digit()) {
+                    n
+                } else {
+                    h
+                }
+            }),
+        };
+        let name = name.trim_end_matches('.').to_ascii_lowercase();
+        name.parse::<std::net::IpAddr>().is_ok()
+            || name == "localhost"
+            || name.ends_with(".localhost")
+    }
+
     pub fn origin_allowed(&self, headers: &HeaderMap) -> bool {
+        if !self.browser_host_allowed(headers) {
+            return false;
+        }
         match headers.get(header::ORIGIN).and_then(|o| o.to_str().ok()) {
             None => true,
             Some(o) => {
@@ -759,6 +795,45 @@ mod tests {
             HeaderValue::from_static("https://ui.example.com"),
         );
         assert!(a.origin_allowed(&h));
+    }
+
+    #[test]
+    fn rebinding_is_refused_when_auth_is_disabled() {
+        let open =
+            Authenticator::new(&[], None, true, vec!["https://ui.example.com".into()]).unwrap();
+        let req = |host: &str, browser: bool| {
+            let mut h = HeaderMap::new();
+            h.insert(header::HOST, HeaderValue::from_str(host).unwrap());
+            if browser {
+                h.insert("sec-fetch-site", HeaderValue::from_static("same-origin"));
+            }
+            h
+        };
+        for host in [
+            "evil.example.com",
+            "evil.example.com:9090",
+            "fastmock:9090",
+            "127.0.0.1.evil.example.com",
+        ] {
+            assert!(!open.origin_allowed(&req(host, true)), "{host}");
+            assert!(
+                open.origin_allowed(&req(host, false)),
+                "{host} without a browser"
+            );
+        }
+        for host in [
+            "127.0.0.1:9090",
+            "[::1]:9090",
+            "localhost:9090",
+            "LOCALHOST",
+            "ui.localhost:9090",
+            "10.0.0.5",
+            "ui.example.com",
+        ] {
+            assert!(open.origin_allowed(&req(host, true)), "{host}");
+        }
+        let a = auth();
+        assert!(a.origin_allowed(&req("evil.example.com", true)));
     }
 
     #[test]

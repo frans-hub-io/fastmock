@@ -703,3 +703,140 @@ async fn journal_scans_stop_when_the_client_disconnects() {
     assert_eq!(st, 200, "the only scan slot was released: {v}");
     assert!(t.elapsed() < Duration::from_secs(4), "{:?}", t.elapsed());
 }
+
+async fn sized_server() -> String {
+    let app = Router::new()
+        .route(
+            "/big",
+            get(|| async {
+                (
+                    [("x-fastmock-chaos", "upstream-rule")],
+                    vec![b'b'; 6 * 1024 * 1024],
+                )
+            }),
+        )
+        .route("/small", get(echo))
+        .route("/{*rest}", any(echo));
+    let l = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = l.local_addr().unwrap();
+    tokio::spawn(async move { axum::serve(l, app).await.unwrap() });
+    format!("http://{addr}")
+}
+
+#[tokio::test]
+async fn proxied_bodies_are_charged_and_stay_inside_the_matched_path() {
+    let mut cfg = config();
+    cfg.max_inflight_body_bytes = 4 * 1024 * 1024;
+    cfg.max_body_bytes = 1024 * 1024;
+    let h = Harness::start(cfg).await;
+    let upstream = sized_server().await;
+    let (st, v) = h
+        .call(
+            ADMIN,
+            reqwest::Method::POST,
+            "/stubs",
+            Some(json!({"request": {"urlPathPattern": "/px/.*"},
+                "response": {"proxy": {"baseUrl": format!("{upstream}/base"), "stripPrefix": "/px"}}})),
+        )
+        .await;
+    assert_eq!(st, 201, "{v}");
+    let (st, v) = h
+        .call(
+            ADMIN,
+            reqwest::Method::POST,
+            "/stubs",
+            Some(json!({"request": {"urlPath": "/big"}, "response": {"proxy": {"baseUrl": upstream}}})),
+        )
+        .await;
+    assert_eq!(st, 201, "{v}");
+    let r = h.http.get(format!("{}/big", h.data)).send().await.unwrap();
+    assert_eq!(r.status().as_u16(), 503);
+    assert_eq!(r.headers()["retry-after"], "1");
+    assert!(r.text().await.unwrap().contains("server busy"));
+    for _ in 0..3 {
+        let r = h
+            .http
+            .get(format!("{}/px/small", h.data))
+            .header("x-fastmock-client-cert-sha256", "forged")
+            .header("x-fastmock-anything", "1")
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(r.status().as_u16(), 200);
+        let body = r.text().await.unwrap();
+        assert!(body.contains("x-fastmock-proxy-hops"), "{body}");
+        assert!(
+            !body.contains("forged") && !body.contains("x-fastmock-anything"),
+            "{body}"
+        );
+    }
+    for p in ["/px/../big", "/px/%2e%2e/big", "/px/%2E%2E/small"] {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let mut s = tokio::net::TcpStream::connect(h.data.trim_start_matches("http://"))
+            .await
+            .unwrap();
+        s.write_all(format!("GET {p} HTTP/1.1\r\nHost: x\r\nConnection: close\r\n\r\n").as_bytes())
+            .await
+            .unwrap();
+        let mut out = String::new();
+        s.read_to_string(&mut out).await.unwrap();
+        assert!(out.starts_with("HTTP/1.1 502"), "{p}: {out}");
+    }
+}
+
+#[tokio::test]
+async fn requests_without_a_body_do_not_hold_the_body_budget() {
+    let mut cfg = config();
+    cfg.max_body_bytes = 1024 * 1024;
+    cfg.max_inflight_body_bytes = 4 * 1024 * 1024;
+    let h = Harness::start(cfg).await;
+    let (st, v) = h
+        .call(
+            ADMIN,
+            reqwest::Method::POST,
+            "/stubs",
+            Some(json!({"request": {"method": "ANY", "urlPath": "/slow"},
+                "response": {"status": 200, "body": "ok", "delay": {"fixedMs": 1500}}})),
+        )
+        .await;
+    assert_eq!(st, 201, "{v}");
+    let started = Instant::now();
+    let calls: Vec<_> = (0..24)
+        .map(|_| {
+            let http = h.http.clone();
+            let url = format!("{}/slow", h.data);
+            tokio::spawn(async move { http.get(url).send().await.unwrap().status().as_u16() })
+        })
+        .collect();
+    for c in calls {
+        assert_eq!(c.await.unwrap(), 200);
+    }
+    assert!(
+        started.elapsed() < Duration::from_secs(6),
+        "{:?}",
+        started.elapsed()
+    );
+    async fn chunked(addr: &str, n: usize) -> String {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let mut s = tokio::net::TcpStream::connect(addr).await.unwrap();
+        s.write_all(b"POST /slow HTTP/1.1\r\nHost: x\r\nConnection: close\r\nTransfer-Encoding: chunked\r\n\r\n")
+            .await
+            .unwrap();
+        let chunk = format!("400\r\n{}\r\n", "x".repeat(1024));
+        for _ in 0..n / 1024 {
+            if s.write_all(chunk.as_bytes()).await.is_err() {
+                break;
+            }
+        }
+        let _ = s.write_all(b"0\r\n\r\n").await;
+        let mut out = String::new();
+        let _ = s.read_to_string(&mut out).await;
+        out
+    }
+    let addr = h.data.trim_start_matches("http://").to_string();
+    let ok = chunked(&addr, 512 * 1024).await;
+    assert!(ok.starts_with("HTTP/1.1 200"), "{ok}");
+    assert!(ok.ends_with("ok"), "{ok}");
+    let big = chunked(&addr, 2 * 1024 * 1024).await;
+    assert!(big.starts_with("HTTP/1.1 413"), "{big}");
+}

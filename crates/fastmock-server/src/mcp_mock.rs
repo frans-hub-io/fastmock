@@ -92,9 +92,9 @@ async fn serve(
             .insert(header::ALLOW, HeaderValue::from_static("POST"));
         return r;
     }
-    let msg: Value = match serde_json::from_slice(&cr.body) {
-        Ok(v) => v,
-        Err(_) => {
+    let msg: Value = match fastmock_core::request::parse_json_bounded(&cr.body) {
+        Some(v) => v,
+        None => {
             count("other", "invalid");
             return unmatched(json_response(
                 StatusCode::BAD_REQUEST,
@@ -187,8 +187,8 @@ fn wrap(
     }
     let envelope = match def.and_then(|d| d.error.as_ref()) {
         Some(e) => rpc_error(id, e.code, &e.message, e.data.clone()),
-        None => match serde_json::from_slice::<Value>(&r.body) {
-            Ok(Value::Object(mut o)) if o.contains_key("jsonrpc") => {
+        None => match fastmock_core::request::parse_json_bounded(&r.body) {
+            Some(Value::Object(mut o)) if o.contains_key("jsonrpc") => {
                 o.entry("id").or_insert_with(|| id.clone());
                 Value::Object(o)
             }
