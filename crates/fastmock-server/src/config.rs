@@ -460,7 +460,7 @@ pub enum LogFormat {
 pub const DEFAULT_REDACT_HEADERS: &str = "authorization,proxy-authorization,cookie,set-cookie,x-api-key,apikey,api-key,x-auth-token,x-callback-token,x-goog-signature,x-signature,x-hub-signature,x-hub-signature-256,sha2-signature,ocp-apim-subscription-key,x-amz-security-token,x-fastmock-signature";
 pub const DEFAULT_REDACT_KEYS: &str = "password,passwd,secret,token,access_token,refresh_token,id_token,client_secret,otp,apikey,api_key,authorization,auth,pin,cvv,sig,signature,key,private_key,session";
 pub const DEFAULT_JOURNAL_SCAN_MAX_WORK: u64 = 4 * 1024 * 1024 * 1024;
-pub const DEFAULT_DENIED_CIDRS: &str = "127.0.0.0/8,::1/128,::/128,::ffff:127.0.0.0/104,::ffff:169.254.0.0/112,::ffff:0.0.0.0/104,169.254.0.0/16,fe80::/10,fd00:ec2::254/128,100.100.100.200/32,0.0.0.0/8,224.0.0.0/4,ff00::/8";
+pub const DEFAULT_DENIED_CIDRS: &str = "127.0.0.0/8,::1/128,::/128,::ffff:127.0.0.0/104,::ffff:169.254.0.0/112,::ffff:0.0.0.0/104,169.254.0.0/16,fe80::/10,fd00:ec2::254/128,fd20:ce::254/128,100.100.100.200/32,168.63.129.16/32,192.0.0.192/32,0.0.0.0/8,224.0.0.0/4,ff00::/8";
 
 pub fn with_password(url: &str, password: Option<String>, what: &str) -> anyhow::Result<String> {
     let Some(pw) = password else {

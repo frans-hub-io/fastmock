@@ -534,6 +534,33 @@ async fn examine_is_read_only() {
 }
 
 #[tokio::test]
+async fn copying_a_folder_into_itself_stops_at_the_folder_limit() {
+    let srv = Fixture::new().server();
+    deliver(&srv, BOX, "one").await;
+    let mut c = logged_in(&srv).await;
+    c.ok("a", "SELECT INBOX").await;
+    let mut refused = None;
+    for i in 0..20 {
+        let (_, t) = c.cmd(&format!("c{i}"), "COPY 1:* INBOX").await;
+        if t.contains("NO [LIMIT]") {
+            refused = Some(i);
+            break;
+        }
+        assert!(t.contains("OK"), "{t}");
+    }
+    assert_eq!(refused, Some(13), "1 << 14 entries would exceed the limit");
+    let n = srv
+        .service
+        .store
+        .mailbox_entries(&inbox())
+        .await
+        .unwrap()
+        .len();
+    assert_eq!(n, 1 << 13);
+    assert!(n <= super::session::MAX_FOLDER_ENTRIES);
+}
+
+#[tokio::test]
 async fn folders_append_copy_move_status() {
     let srv = Fixture::new().server();
     deliver(&srv, BOX, "one").await;

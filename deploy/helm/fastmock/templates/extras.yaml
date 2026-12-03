@@ -130,10 +130,12 @@ spec:
       {{- end }}
     - ports:
         - port: admin
-      {{- with .Values.networkPolicy.adminFrom }}
       from:
+        {{- with .Values.networkPolicy.adminFrom }}
         {{- toYaml . | nindent 8 }}
-      {{- end }}
+        {{- else }}
+        - podSelector: {}
+        {{- end }}
     {{- with include "fastmock.mailListeners" . | fromJsonArray }}
     - ports:
         {{- range . }}

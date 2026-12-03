@@ -69,7 +69,13 @@ pub struct SmtpServer {
     pub tokens: Option<Arc<dyn TokenCheck>>,
     pub chaos: Option<Arc<MailChaos>>,
     codec: Arc<dyn codec::SmtpCodec>,
+    /// KiB of message data all sessions may hold while it arrives (DATA and BDAT).
+    pub(crate) data_budget: Arc<tokio::sync::Semaphore>,
 }
+
+/// Message bytes all SMTP sessions together may buffer while messages arrive, at least four messages
+/// of `FASTMOCK_MAIL_MAX_MESSAGE_BYTES`. A session beyond it gets `452 4.3.1` for that message.
+pub const INFLIGHT_DATA_BYTES: usize = 128 * 1024 * 1024;
 
 /// The outcome of a session.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -86,13 +92,26 @@ impl SmtpServer {
         tokens: Option<Arc<dyn TokenCheck>>,
         chaos: Option<Arc<MailChaos>>,
     ) -> Self {
+        let budget =
+            INFLIGHT_DATA_BYTES.max(service.config.max_message_bytes.saturating_mul(4)) / 1024;
         Self {
             service,
             tls,
             tokens,
             chaos,
             codec: Arc::new(codec::ProtoCodec),
+            data_budget: Arc::new(tokio::sync::Semaphore::new(
+                budget.min(tokio::sync::Semaphore::MAX_PERMITS),
+            )),
         }
+    }
+
+    /// Replaces the budget of message bytes all sessions may buffer while messages arrive.
+    pub fn with_data_budget(mut self, bytes: usize) -> Self {
+        self.data_budget = Arc::new(tokio::sync::Semaphore::new(
+            (bytes / 1024).clamp(1, tokio::sync::Semaphore::MAX_PERMITS),
+        ));
+        self
     }
 
     /// Runs one session to its end. `implicit_tls` (SMTPS) does the TLS handshake first. While waiting

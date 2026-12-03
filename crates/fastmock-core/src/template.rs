@@ -7,7 +7,6 @@ use handlebars::{
 };
 use hmac::{Hmac, Mac};
 use serde_json::Value;
-use serde_json_path::JsonPath;
 use sha2::{Digest, Sha256, Sha512};
 use thiserror::Error;
 
@@ -355,7 +354,9 @@ macro_rules! value_helper {
 
 value_helper!(JsonPathHelper, |h| {
     let path = req_str(h, 1, "jsonPath")?;
-    let jp = JsonPath::parse(&path)
+    crate::jsonpath::check_cost(&path)
+        .map_err(|e| RenderErrorReason::Other(format!("invalid JSONPath {path}: {e}")))?;
+    let jp = crate::jsonpath::parse_rfc(&path)
         .map_err(|e| RenderErrorReason::Other(format!("invalid JSONPath {path}: {e}")))?;
     let first = |data: &Value| jp.query(data).first().cloned().unwrap_or(Value::Null);
     match h.param(0).map(|p| p.value()) {
@@ -1033,7 +1034,9 @@ fn remove_at(root: &mut Value, tokens: &[String]) {
 value_helper!(JsonRemoveHelper, |h| {
     let mut doc = json_arg(h.param(0).map(|p| p.value()))?;
     let path = req_str(h, 1, "jsonRemove")?;
-    let jp = JsonPath::parse(&path)
+    crate::jsonpath::check_cost(&path)
+        .map_err(|e| other(format!("jsonRemove: invalid JSONPath {path}: {e}")))?;
+    let jp = crate::jsonpath::parse_rfc(&path)
         .map_err(|e| other(format!("jsonRemove: invalid JSONPath {path}: {e}")))?;
     let mut targets: Vec<Vec<String>> = jp
         .query_located(&doc)

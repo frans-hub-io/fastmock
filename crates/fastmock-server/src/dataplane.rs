@@ -47,6 +47,62 @@ fn status_class(s: u16) -> &'static str {
     }
 }
 
+/// Longest wait for the whole request body once the headers have arrived.
+const BODY_READ_TIMEOUT: Duration = Duration::from_secs(60);
+
+/// Budget permits (KiB) for a body of `len` bytes: three copies of it while the request is handled,
+/// at least one permit and at most the whole budget.
+fn permits_for(len: usize, inflight: usize) -> u32 {
+    (len.saturating_mul(3) / 1024).clamp(1, (inflight / 1024).max(1)) as u32
+}
+
+enum BodyError {
+    TooLarge,
+    Busy,
+}
+
+/// Reads a request body of at most `FASTMOCK_MAX_BODY_BYTES`. A body whose length was not known in
+/// advance (chunked, or HTTP/2 without `content-length`) charges the in-flight budget as it arrives,
+/// so requests without a body never hold a share of it.
+async fn read_body(
+    app: &AppState,
+    mut body: Body,
+    mut held: Option<&mut tokio::sync::OwnedSemaphorePermit>,
+) -> Result<Bytes, BodyError> {
+    use http_body_util::BodyExt;
+    let max = app.cfg.max_body_bytes;
+    let mut buf = bytes::BytesMut::new();
+    while let Some(frame) = body.frame().await {
+        let Ok(frame) = frame else {
+            return Err(BodyError::TooLarge);
+        };
+        let Ok(data) = frame.into_data() else {
+            continue;
+        };
+        if buf.len() + data.len() > max {
+            return Err(BodyError::TooLarge);
+        }
+        buf.extend_from_slice(&data);
+        if let Some(p) = held.as_deref_mut() {
+            let need = permits_for(buf.len(), app.cfg.max_inflight_body_bytes) as usize;
+            if need > p.num_permits() {
+                let more = tokio::time::timeout(
+                    Duration::from_secs(10),
+                    app.body_budget
+                        .clone()
+                        .acquire_many_owned((need - p.num_permits()) as u32),
+                )
+                .await;
+                match more {
+                    Ok(Ok(m)) => p.merge(m),
+                    _ => return Err(BodyError::Busy),
+                }
+            }
+        }
+    }
+    Ok(buf.freeze())
+}
+
 pub async fn data_plane_middleware(
     State(app): State<AppState>,
     req: Request,
@@ -66,7 +122,7 @@ pub async fn data_plane_middleware(
             .insert(HeaderName::from_static(crate::tls::CLIENT_CERT_HEADER), v);
     }
     let source = app.source_for(parts.uri.path());
-    let grpc = crate::grpc::is_grpc(&parts.headers);
+    let grpc = source == fastmock_core::engine::STUB_SOURCE && crate::grpc::is_grpc(&parts.headers);
     let declared = parts
         .headers
         .get("content-length")
@@ -81,11 +137,12 @@ pub async fn data_plane_middleware(
         )
             .into_response();
     }
+    let exact = axum::body::HttpBody::size_hint(&body).exact();
     let reserve = declared
-        .unwrap_or(app.cfg.max_body_bytes)
+        .or(exact.map(|n| n as usize))
+        .unwrap_or(0)
         .min(app.cfg.max_body_bytes);
-    let permits = (reserve.saturating_mul(3) / 1024)
-        .clamp(1, (app.cfg.max_inflight_body_bytes / 1024).max(1)) as u32;
+    let permits = permits_for(reserve, app.cfg.max_inflight_body_bytes);
     let budget = if grpc {
         None
     } else {
@@ -97,7 +154,7 @@ pub async fn data_plane_middleware(
             .await,
         )
     };
-    let _budget = match budget {
+    let mut held = match budget {
         None => None,
         Some(Ok(Ok(p))) => Some(p),
         _ => {
@@ -114,18 +171,45 @@ pub async fn data_plane_middleware(
     };
     let (bytes, grpc_body) = match grpc {
         true => (Bytes::new(), Some(body)),
-        false => match to_bytes(body, app.cfg.max_body_bytes).await {
-            Ok(b) => (b, None),
-            Err(_) => {
-                metrics::counter!("fastmock_requests_rejected_total", "reason" => "body_too_large")
+        false => {
+            match tokio::time::timeout(BODY_READ_TIMEOUT, read_body(&app, body, held.as_mut()))
+                .await
+            {
+                Err(_) => {
+                    metrics::counter!("fastmock_requests_rejected_total", "reason" => "body_timeout")
                     .increment(1);
-                return (
-                    StatusCode::PAYLOAD_TOO_LARGE,
-                    axum::Json(json!({"error": "request body too large"})),
-                )
-                    .into_response();
+                    return (
+                        StatusCode::REQUEST_TIMEOUT,
+                        axum::Json(json!({"error": "request body not received in time"})),
+                    )
+                        .into_response();
+                }
+                Ok(Ok(b)) => (b, None),
+                Ok(Err(BodyError::Busy)) => {
+                    metrics::counter!("fastmock_requests_rejected_total", "reason" => "busy")
+                        .increment(1);
+                    let mut r = (
+                        StatusCode::SERVICE_UNAVAILABLE,
+                        axum::Json(
+                            json!({"error": "server busy: too many large requests in flight"}),
+                        ),
+                    )
+                        .into_response();
+                    r.headers_mut()
+                        .insert("retry-after", HeaderValue::from_static("1"));
+                    return r;
+                }
+                Ok(Err(BodyError::TooLarge)) => {
+                    metrics::counter!("fastmock_requests_rejected_total", "reason" => "body_too_large")
+                    .increment(1);
+                    return (
+                        StatusCode::PAYLOAD_TOO_LARGE,
+                        axum::Json(json!({"error": "request body too large"})),
+                    )
+                        .into_response();
+                }
             }
-        },
+        }
     };
     let incoming_tp = parts
         .headers
@@ -223,6 +307,9 @@ pub async fn data_plane_middleware(
         resp.headers_mut()
             .insert(HeaderName::from_static("x-fastmock-chaos"), v);
     }
+    if app.oidc.is_some() {
+        crate::oidc::strip_admin_set_cookies(resp.headers_mut());
+    }
     let status = resp.status().as_u16();
     span.record("http.response.status_code", status);
     let stub = resp.extensions().get::<StubHit>().cloned();
@@ -264,8 +351,15 @@ pub async fn data_plane_middleware(
         (resp, Bytes::new())
     } else {
         let (rparts, rbody) = resp.into_parts();
+        let rewrap = |b: Body| match rparts.extensions.get::<crate::proxy::BodyPermit>() {
+            Some(p) => p.clone().wrap(b),
+            None => b,
+        };
         match to_bytes(rbody, MAX_JOURNAL_RESPONSE).await {
-            Ok(b) => (Response::from_parts(rparts, Body::from(b.clone())), b),
+            Ok(b) => {
+                let body = rewrap(Body::from(b.clone()));
+                (Response::from_parts(rparts, body), b)
+            }
             Err(e) => {
                 tracing::warn!(error = %e, "reading the response for the journal failed");
                 (Response::from_parts(rparts, Body::empty()), Bytes::new())

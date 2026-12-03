@@ -23,6 +23,13 @@ env:
   HELM_UNITTEST_VERSION: v1.2.1
   MOSQUITTO_VERSION: 2.0.22
   RABBITMQ_VERSION: 4.3.6
+  CARGO_DENY_VERSION: 0.22.2
+  GITLEAKS_VERSION: 8.30.1
+  GITLEAKS_SHA256: 551f6fc83ea457d62a0d98237cbad105af8d557003051f41f3e7ca7b3f2470eb
+  TRIVY_VERSION: 0.76.2
+  TRIVY_SHA256: bc0fc726e017b8927a62b2d3531d7a84ee01769daf5c99ed866dced54089fdbf
+  FUZZ_TOOLCHAIN: nightly-2026-11-18
+  CARGO_FUZZ_VERSION: 0.13.2
 
 jobs:
   ui:
@@ -237,3 +244,128 @@ jobs:
         with:
           gradle-version: 9.9.1
       - run: gradle --no-daemon build
+
+  cargo-deny:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@df2a88e9fe4098bad09cb42c3dec7187f15861fc
+        with:
+          toolchain: ${{ env.RUST_TOOLCHAIN }}
+      - uses: taiki-e/install-action@43dc658ea8a4fa76c68a84c0acd17c34169b6e2a
+        with:
+          tool: cargo-deny@${{ env.CARGO_DENY_VERSION }}
+      - run: cargo deny --locked check advisories bans licenses sources
+
+  gitleaks:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - name: install gitleaks
+        run: |
+          set -euo pipefail
+          archive="gitleaks_${GITLEAKS_VERSION}_linux_x64.tar.gz"
+          curl -fsSLo "$RUNNER_TEMP/$archive" "https://github.com/gitleaks/gitleaks/releases/download/v${GITLEAKS_VERSION}/$archive"
+          echo "${GITLEAKS_SHA256}  $RUNNER_TEMP/$archive" | sha256sum -c -
+          mkdir -p "$RUNNER_TEMP/gitleaks"
+          tar -xzf "$RUNNER_TEMP/$archive" -C "$RUNNER_TEMP/gitleaks" gitleaks
+          echo "$RUNNER_TEMP/gitleaks" >> "$GITHUB_PATH"
+      - name: scan the full history
+        run: gitleaks git --redact --no-banner --exit-code 1 .
+
+  image-scan:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069
+      - name: build the server image
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc
+        with:
+          context: .
+          target: server
+          platforms: linux/amd64
+          load: true
+          tags: fastmock:scan
+          cache-from: |
+            type=gha,scope=fastmock-amd64
+            type=gha,scope=ci-image-scan
+          cache-to: type=gha,scope=ci-image-scan,mode=max
+      - name: build the operator image
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc
+        with:
+          context: .
+          target: operator
+          platforms: linux/amd64
+          load: true
+          tags: fastmock-operator:scan
+          cache-from: |
+            type=gha,scope=fastmock-amd64
+            type=gha,scope=ci-image-scan
+      - name: install trivy
+        run: |
+          set -euo pipefail
+          archive="trivy_${TRIVY_VERSION}_Linux-64bit.tar.gz"
+          curl -fsSLo "$RUNNER_TEMP/$archive" "https://github.com/aquasecurity/trivy/releases/download/v${TRIVY_VERSION}/$archive"
+          echo "${TRIVY_SHA256}  $RUNNER_TEMP/$archive" | sha256sum -c -
+          mkdir -p "$RUNNER_TEMP/trivy"
+          tar -xzf "$RUNNER_TEMP/$archive" -C "$RUNNER_TEMP/trivy" trivy
+          echo "$RUNNER_TEMP/trivy" >> "$GITHUB_PATH"
+      - name: scan the images
+        run: |
+          set -euo pipefail
+          for image in fastmock:scan fastmock-operator:scan; do
+            trivy image --no-progress --scanners vuln --severity HIGH,CRITICAL --ignore-unfixed --exit-code 1 "$image"
+          done
+
+  fuzz:
+    name: fuzz (${{ matrix.crate }})
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - crate: .
+            min_targets: 9
+          - crate: crates/fastmock-mail
+            min_targets: 5
+    defaults:
+      run:
+        working-directory: ${{ matrix.crate }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@df2a88e9fe4098bad09cb42c3dec7187f15861fc
+        with:
+          toolchain: ${{ env.FUZZ_TOOLCHAIN }}
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0
+        with:
+          workspaces: ${{ matrix.crate }}/fuzz -> target
+      - run: cargo install cargo-fuzz --version "$CARGO_FUZZ_VERSION" --locked
+      - run: cargo "+$FUZZ_TOOLCHAIN" fuzz build
+      - name: run every target for 60 seconds
+        env:
+          MIN_TARGETS: ${{ matrix.min_targets }}
+        run: |
+          set -euo pipefail
+          targets=$(cargo "+$FUZZ_TOOLCHAIN" fuzz list)
+          if [ "$(printf '%s\n' "$targets" | grep -c .)" -lt "$MIN_TARGETS" ]; then
+            echo "::error::expected at least $MIN_TARGETS fuzz targets, found: $targets"
+            exit 1
+          fi
+          for target in $targets; do
+            echo "::group::$target"
+            cargo "+$FUZZ_TOOLCHAIN" fuzz run "$target" -- -max_total_time=60
+            echo "::endgroup::"
+          done

@@ -296,7 +296,7 @@ async fn call(
 ) -> Answer {
     let space = area.map(String::from);
     let fail = |f: Fail| Answer(to_response(failure(op, &f), space.clone()));
-    let body = match to_bytes(body, usize::MAX).await {
+    let body = match to_bytes(body, app.cfg.max_body_bytes).await {
         Ok(b) => b,
         Err(_) => return fail(Fail::invalid("the request body could not be read")),
     };

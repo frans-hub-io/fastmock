@@ -328,7 +328,7 @@ request is processed.
 | `route.admin.parentRefs` | `[]` (falls back to `route.parentRefs`) | |
 | `networkPolicy.enabled` | `false` | Ingress (and optionally egress) policy for FastMock pods. |
 | `networkPolicy.dataFrom` | `[]` (any) | `from` peers allowed on the data port. |
-| `networkPolicy.adminFrom` | `[]` (any) | `from` peers allowed on the admin port (tests, Prometheus, the Gateway, the operator). |
+| `networkPolicy.adminFrom` | `[]` (pods of the release namespace) | `from` peers allowed on the admin port (tests, Prometheus, the Gateway, the operator). |
 | `networkPolicy.storage` | `true` | With `postgresql.enabled` or `valkey.enabled`, allow connections to them only from FastMock pods. CloudNativePG clusters are left to the operator's own policies. |
 | `networkPolicy.egress.enabled` | `false` | Also restrict egress: DNS and the databases installed with the release are always allowed, plus `rules`. |
 | `networkPolicy.egress.rules` | `[]` | Extra egress rules (external databases, Kafka, callback receivers, proxy targets). |
@@ -521,8 +521,9 @@ The **admin port** is plain HTTP inside the cluster; publish it only through a G
 With `networkPolicy.enabled: true` the chart creates one policy for FastMock pods:
 
 - **ingress** on the data port from `dataFrom` (or anywhere when empty), on the admin port from `adminFrom` (or
-  anywhere when empty), and with [mail](#mail) on the mail ports from `mailFrom` (or anywhere when empty). Set
-  `adminFrom`.
+  only from pods in the release namespace when empty), and with [mail](#mail) on the mail ports from `mailFrom`
+  (or anywhere when empty). Set `adminFrom` when Prometheus, a Gateway or tests in other namespaces call the
+  admin port.
 - **egress** (with `egress.enabled`): DNS to `kube-dns`, the databases installed with the release (including the CloudNativePG cluster on port 5432), and your `egress.rules`. Callback
   receivers, proxy targets, Kafka, external PostgreSQL/Valkey and the OTLP collector must be covered by rules.
 
@@ -710,6 +711,9 @@ start-up: after rotating it, `kubectl rollout restart deploy/<fullname>`.
 
 ## Upgrade notes
 
+- **NetworkPolicy on the admin port**: with `networkPolicy.enabled` and an empty `networkPolicy.adminFrom`, the
+  admin port now accepts connections only from pods in the release namespace (before: from anywhere). Add
+  Prometheus, the Gateway and test runners of other namespaces to `adminFrom` before upgrading.
 - **Access control** (spaces, managed tokens, OIDC sign-in): with no `access` and `oidc` values the release
   behaves as before, but read the [access control upgrade notes](access-control.md#upgrade-notes) first: a new
   table needs grants when migrations run separately with per-table rights, audit log lines and auth failure

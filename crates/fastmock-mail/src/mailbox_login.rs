@@ -214,15 +214,27 @@ impl MailboxLogin {
     /// [`MailService::auth`].
     pub async fn check(&self, peer: IpAddr, user: &str, password: &str) -> Option<LoginOk> {
         let guard = &self.service.auth;
-        if guard.blocked(peer, user).await {
+        let key = self.throttle_key(user);
+        if guard.blocked(peer, &key).await {
             return None;
         }
         let ok = self.verify(user, password).await;
         match &ok {
-            Some(_) => guard.succeeded(user).await,
-            None => guard.failed(peer, user).await,
+            Some(_) => guard.succeeded(&key).await,
+            None => guard.failed(peer, &key).await,
         }
         ok
+    }
+
+    /// The name failed logins are counted under: the mailbox a login name opens, so that spellings of
+    /// one mailbox (`User+x@Example.com.`, `_global/user@example.com`) share one counter.
+    pub fn throttle_key(&self, user: &str) -> String {
+        match self.resolve(user) {
+            Some((area, address)) => {
+                format!("{}/{address}", area.as_deref().unwrap_or(GLOBAL_PREFIX))
+            }
+            None => user.trim().to_lowercase(),
+        }
     }
 
     async fn verify(&self, user: &str, password: &str) -> Option<LoginOk> {
@@ -356,6 +368,49 @@ mod tests {
         );
         let t: Option<Arc<dyn MailboxTokenCheck>> = tokens.then(|| Arc::new(Tokens) as _);
         MailboxLogin::new(Arc::new(service), t)
+    }
+
+    #[test]
+    fn spellings_of_one_mailbox_share_the_failure_counter() {
+        let l = login(false);
+        for u in [
+            "alice@other.example",
+            " Alice+1@Other.Example. ",
+            "_global/alice+x@other.example",
+            "ALICE@OTHER.EXAMPLE",
+        ] {
+            assert_eq!(l.throttle_key(u), "_global/alice@other.example", "{u}");
+        }
+        assert_eq!(
+            l.throttle_key("bob+t@billing.example.test"),
+            "billing/bob@billing.example.test"
+        );
+        assert_eq!(
+            l.throttle_key("payments/alice@other.example"),
+            "payments/alice@other.example"
+        );
+        assert_eq!(l.throttle_key(" NotAnAddress "), "notanaddress");
+    }
+
+    #[tokio::test]
+    async fn plus_tags_do_not_reset_the_lockout() {
+        let l = login(false);
+        let limit = l.service.auth.policy().limit;
+        assert!(limit > 0);
+        for i in 0..limit {
+            assert!(
+                l.check(PEER, &format!("carol+{i}@other.example"), "wrong")
+                    .await
+                    .is_none()
+            );
+        }
+        let other = IpAddr::V4(std::net::Ipv4Addr::new(203, 0, 113, 9));
+        assert!(
+            l.service
+                .auth
+                .blocked(other, &l.throttle_key("carol@other.example"))
+                .await
+        );
     }
 
     #[test]

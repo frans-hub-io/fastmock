@@ -666,6 +666,7 @@ to `0`.
 |---|---|---|---|
 | message size (advertised as `SIZE`) | 10 MiB | `FASTMOCK_MAIL_MAX_MESSAGE_BYTES` | `552 5.3.4 Message size exceeds fixed maximum message size`; a `BDAT` chunk larger than the limit also closes the connection |
 | recipients per message | 100 | `FASTMOCK_MAIL_MAX_RECIPIENTS` | `452 4.5.3 Too many recipients` |
+| message data being received by all sessions together | 128 MiB, at least four times the message size | none | `452 4.3.1 Insufficient system storage, try again later` for the message that does not fit; clients retry later |
 | command line | 4096 bytes | `FASTMOCK_MAIL_MAX_LINE_BYTES` | `500 5.5.2 Line too long` |
 | wait for the next command | 30 s | `FASTMOCK_MAIL_IDLE_TIMEOUT` | `421 4.4.2 Timeout waiting for the client; closing connection` |
 | wait for the next DATA or BDAT chunk | 60 s | `FASTMOCK_MAIL_DATA_TIMEOUT` | same |
@@ -784,8 +785,10 @@ supported. `SEARCH` supports `ALL`, `SEEN`, `UNSEEN`, `FROM`, `TO`, `SUBJECT`, `
 the literals of one command hold at most the message size for `APPEND` (one message per command) and the line
 size otherwise. A `FETCH` names at most 16 body sections (`BODY[...]`, `RFC822*`; more answer
 `BAD At most 16 body sections in one FETCH`) and its response holds at most four times the message size
-(`NO [LIMIT] FETCH response too large; fetch fewer messages or sections`). `LIST` patterns (reference and pattern
-together) are at most 1024 bytes.
+(`NO [LIMIT] FETCH response too large; fetch fewer messages or sections`). A folder holds at most 10,000
+messages: a `COPY` or `MOVE` beyond it answers `NO [LIMIT] <folder> holds at most 10000 messages`. Failed logins
+are counted per mailbox, so the spellings of one address (case, plus tag, trailing dot, `_global/` prefix) share
+one counter. `LIST` patterns (reference and pattern together) are at most 1024 bytes.
 
 ```python
 import imaplib
@@ -1406,6 +1409,7 @@ The full list, with the storage and event metrics, is in [Observability](../oper
 | Certificate errors in the client | The client does not trust FastMock's certificate; add its CA to the client's trust store. |
 | `552 5.3.4 Message size exceeds fixed maximum message size` | Raise `FASTMOCK_MAIL_MAX_MESSAGE_BYTES`. |
 | `452 4.5.3 Too many recipients` | Raise `FASTMOCK_MAIL_MAX_RECIPIENTS`; clients usually retry the remaining recipients in another transaction. |
+| `452 4.3.1 Insufficient system storage, try again later` | Many large messages arrive at the same time; the client retries. |
 | `553 5.6.7 Non-ASCII address needs SMTPUTF8` | An internationalised address was sent without the `SMTPUTF8` parameter; enable SMTPUTF8 in the client. |
 | `421 4.7.0 Too many connections, try again later` | More than 32 connections from one address or 256 in total; reduce the client's pool size or raise the limits. |
 | `421 4.4.2 Timeout waiting for the client` | A pooled connection stayed idle longer than `FASTMOCK_MAIL_IDLE_TIMEOUT`; clients reconnect, or raise the timeout. |

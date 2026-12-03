@@ -323,9 +323,7 @@ impl CapturedRequest {
                 return Vec::new();
             }
             let text = String::from_utf8_lossy(&self.body);
-            let mut v = parse_query(text.trim());
-            v.truncate(MAX_FORM_PARAMS);
-            v
+            parse_query_limited(text.trim(), MAX_FORM_PARAMS)
         })
     }
 
@@ -462,8 +460,14 @@ impl CapturedRequest {
 }
 
 pub fn parse_query(raw: &str) -> Vec<(String, String)> {
+    parse_query_limited(raw, usize::MAX)
+}
+
+/// The first `limit` pairs of a query string or form body; the rest is not decoded at all.
+pub fn parse_query_limited(raw: &str, limit: usize) -> Vec<(String, String)> {
     raw.split('&')
         .filter(|p| !p.is_empty())
+        .take(limit)
         .map(|p| {
             let (k, v) = p.split_once('=').unwrap_or((p, ""));
             (decode(k), decode(v))
@@ -559,6 +563,23 @@ mod tests {
                 ("a".into(), "2".into()),
             ]
         );
+    }
+
+    #[test]
+    fn form_bodies_decode_at_most_the_limit() {
+        let body = "a&".repeat(2_000_000);
+        let r = CapturedRequest::new(
+            "POST",
+            "/",
+            None,
+            vec![(
+                "content-type".into(),
+                "application/x-www-form-urlencoded".into(),
+            )],
+            Bytes::from(body),
+        );
+        assert_eq!(r.form_params().len(), MAX_FORM_PARAMS);
+        assert_eq!(parse_query_limited("a=1&&b=2&c", 2).len(), 2);
     }
 
     #[test]

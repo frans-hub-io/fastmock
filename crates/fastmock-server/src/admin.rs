@@ -925,7 +925,9 @@ impl MetadataPattern {
                 if e.len() > 1024 {
                     return Err(bad("matchesJsonPath is limited to 1024 bytes"));
                 }
-                serde_json_path::JsonPath::parse(&e)
+                fastmock_core::jsonpath::check_cost(&e)
+                    .map_err(|err| bad(format!("invalid JSONPath `{e}`: {err}")))?;
+                fastmock_core::jsonpath::parse_rfc(&e)
                     .map_err(|err| bad(format!("invalid JSONPath `{e}`: {err}")))
             })
             .transpose()?;

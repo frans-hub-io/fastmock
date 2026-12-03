@@ -256,13 +256,17 @@ Secret of `secretsSecret`.
 ### What the operator creates
 
 All objects are named after the `FastMock`, owned by it (deleted with it) and labelled
-`app.kubernetes.io/managed-by: fastmock-operator`.
+`app.kubernetes.io/managed-by: fastmock-operator`. The operator creates and updates only objects that do not
+exist yet or that this `FastMock` already controls (its controller owner reference); when an object of one of
+these names belongs to something else, it changes nothing and sets `Ready=False` with reason `ResourceConflict`.
+Names of `FastMock`s start with a lowercase letter, contain only lowercase letters, digits and `-` and have at
+most 57 characters, so that every derived name is valid.
 
 | Object | Name | Content |
 |---|---|---|
-| Secret | `<name>-operator-token` | The operator's own admin token (generated once). |
-| Secret | `<name>-admin-tokens` | Your token lines plus `fastmock-operator:admin:<hash>`, mounted as `FASTMOCK_ADMIN_TOKENS_FILE`. |
-| ConfigMap | `<name>-config` | Environment: listeners, storage mode, log format, Valkey prefix, plugins, OTLP, `env`. |
+| Secret | `<name>-operator-token` | The operator's own admin token (generated once); used only while this `FastMock` controls the Secret. |
+| Secret | `<name>-admin-tokens` | Your token lines plus `fastmock-operator:admin:<hash>`; only its `tokens` key is mounted, as `FASTMOCK_ADMIN_TOKENS_FILE`. |
+| ConfigMap | `<name>-config` | Environment: listeners, storage mode, log format, Valkey prefix, plugins, OTLP, `env`. The container reads each of these keys by name (`configMapKeyRef`); other keys in the ConfigMap are ignored, and edits to it are reverted. |
 | ServiceAccount | `<name>` | Without token automount. |
 | Deployment | `<name>` | Hardened pod (non-root 65532, read-only root FS, no capabilities, seccomp), probes on `/healthz` and `/readyz`, rolling update with `maxUnavailable: 0`. A checksum of configuration, tokens and the access file rolls the pods when they change. With `access`, the ConfigMap is mounted read-only at `/etc/fastmock/access`. |
 | Service | `<name>` (port 8080), `<name>-admin` (port 9090) | Data and admin ports. |
@@ -311,15 +315,22 @@ spec:
           correlation: "{{request.pathParams.id}}"
 ```
 
+The ConfigMaps with the documents must carry the label `fastmock.franshub.io/allow-mount: "true"`:
+
+```sh
+kubectl -n team-payments create configmap billing-openapi --from-file=openapi.yaml
+kubectl -n team-payments label configmap billing-openapi fastmock.franshub.io/allow-mount=true
+```
+
 | Field | Default | Meaning |
 |---|---|---|
 | `serverRef.name` | required | `FastMock` in the same namespace. |
 | `tag` | `<namespace>.<name>` | Tag of the imported stubs. |
 | `stubs` | `[]` | Stub objects exactly as in the admin API ([Concepts: stubs](../guide/concepts.md#stubs)). |
-| `openapi.inline` or `openapi.configMapRef` | none | OpenAPI 3 document (JSON or YAML) inline or from a ConfigMap key. |
+| `openapi.inline` or `openapi.configMapRef` | none | OpenAPI 3 document (JSON or YAML) inline or from a ConfigMap key; the ConfigMap must carry the label `fastmock.franshub.io/allow-mount: "true"`. |
 | `openapi.pathPrefix` | `""` | Prefix added to every generated path. |
 | `openapi.validateRequests` | `true` | Generated stubs reject requests that violate the document. |
-| `wiremock.inline` or `wiremock.configMapRef` | none | WireMock mappings, JSON or YAML. |
+| `wiremock.inline` or `wiremock.configMapRef` | none | WireMock mappings, JSON or YAML, inline or from a ConfigMap key (labelled like the OpenAPI ConfigMap). |
 | `space` | none | [Space](access-control.md#spaces) of the server that the stubs go to; the server's [access file](#access-file) must define it. With the operator policy `spaceFromNamespace` the space is always the namespace of the `MockApi`. |
 
 How it is applied:
@@ -377,7 +388,7 @@ billing   payments   14      True
 |---|---|---|---|
 | `Ready` | True | `Available` | At least one replica is ready (`message`: `2/2 replicas ready`). |
 | `Ready` | False | `Progressing` | Applied, no replica ready yet. |
-| `Ready` | False | `InvalidSpec` | `storage.mode` is not `memory`/`postgres`, `postgres` without `database` and `valkey`, more than one replica with memory storage, or invalid `oidc` fields ([OIDC sign-in](#oidc-sign-in)), for example an empty `oidc.apiAudience`. |
+| `Ready` | False | `InvalidSpec` | The name does not fit the rules above, `storage.mode` is not `memory`/`postgres`, `postgres` without `database` and `valkey`, more than one replica with memory storage, or invalid `oidc` fields ([OIDC sign-in](#oidc-sign-in)), for example an empty `oidc.apiAudience`. |
 | `Ready` | False | `ImageNotAllowed` | The image does not match an allowed prefix. |
 | `Ready` | False | `EnvNotAllowed` | `spec.env` sets a variable that is reserved for dedicated fields. |
 | `Ready` | False | `SecretNotAllowed` | A referenced Secret lacks the label `fastmock.franshub.io/allow-mount: "true"`. |
@@ -385,12 +396,13 @@ billing   payments   14      True
 | `Ready` | False | `SecretKeyNotFound` | The OIDC client Secret lacks the key named in `oidc.clientSecretRef`, or its value is empty. |
 | `Ready` | False | `ConfigMapNotAllowed` | The access ConfigMap lacks the label `fastmock.franshub.io/allow-mount: "true"`. |
 | `Ready` | False | `ConfigMapNotFound` | The access ConfigMap or its key does not exist. |
+| `Ready` | False | `ResourceConflict` | An object the operator would create (message: kind and name) already exists and is not controlled by this `FastMock`. Remove it or rename the `FastMock`. |
 | `RouteReady` | True / False | `Applied` / `ApplyFailed` | Only when `route` is set; `ApplyFailed` usually means Gateway API is not installed. |
 
 When a resource is refused (`InvalidSpec`, `ImageNotAllowed`, `EnvNotAllowed`, `SecretNotAllowed`,
-`SecretNotFound`, `SecretKeyNotFound`, `ConfigMapNotAllowed`, `ConfigMapNotFound`) **nothing is applied** and an existing Deployment
+`SecretNotFound`, `SecretKeyNotFound`, `ConfigMapNotAllowed`, `ConfigMapNotFound`, `ResourceConflict`) **nothing is applied** and an existing Deployment
 keeps running unchanged. Secret and ConfigMap problems are re-checked every minute, the others when the resource
-changes and every 5 minutes.
+changes and every 5 minutes. `ResourceConflict` is re-checked every minute.
 
 ```sh
 kubectl -n team-payments get fastmock payments -o jsonpath='{range .status.conditions[*]}{.type}={.status} {.reason}: {.message}{"\n"}{end}'
@@ -418,7 +430,9 @@ Ready=False SecretNotAllowed: referenced Secrets must carry the label fastmock.f
 | `Synced` | True | `Synced` | `14 stubs applied with tag team-payments.billing` |
 | `Synced` | False | `ServerNotReady` | The `FastMock` is missing, being deleted or has no ready replica; retried every 15 s. |
 | `Synced` | False | `ServerRestarting` | Memory storage: the server is rolling out or restarted, so the new process may not have the stubs yet. It stays until the stubs are imported into the new process and confirmed there. |
-| `Synced` | False | `SyncFailed` | The import failed: invalid stub, unparsable document, missing ConfigMap or key, admin API error. The message tells which. |
+| `Synced` | False | `SyncFailed` | The import failed: invalid stub, unparsable document, admin API error (status code and a short error text). The message tells which. |
+| `Synced` | False | `ConfigMapNotFound` | The ConfigMap of `openapi.configMapRef` or `wiremock.configMapRef`, or its key, does not exist; retried every minute. |
+| `Synced` | False | `ConfigMapNotAllowed` | That ConfigMap lacks the label `fastmock.franshub.io/allow-mount: "true"`; nothing is imported. |
 | `Synced` | False | `SpaceNotFound` | `spec.space` (or the namespace with `spaceFromNamespace`) is not defined in the server's access file; the stubs applied before are left unchanged. |
 
 ## Policies
@@ -427,24 +441,34 @@ Ready=False SecretNotAllowed: referenced Secrets must carry the label fastmock.f
 the operator from being used to run arbitrary images, read arbitrary Secrets or weaken FastMock's security
 settings, it enforces three policies:
 
-1. **Image allow-list.** `spec.image` (or the default image) must start with one of
-   `server.allowedImagePrefixes`; the prefix must end at a path, tag or digest boundary, so
-   `registry.example.com/fastmock` allows `registry.example.com/fastmock:1.2` and
-   `registry.example.com/fastmock@sha256:...` but not `registry.example.com/fastmock-other`. Without explicit
-   prefixes only the repository of the default image is allowed. Otherwise: `ImageNotAllowed`.
+1. **Image allow-list.** `spec.image` (or the default image) must match one of
+   `server.allowedImagePrefixes`. A prefix that ends with `/` allows every repository below that registry or
+   path: `registry.example.com/platform/` allows `registry.example.com/platform/fastmock:1.2` and
+   `registry.example.com/platform/tools/fastmock:1.2`, but not `registry.example.com:5000/platform/...`. Any
+   other prefix is one repository and allows only its tags and digests: `registry.example.com/fastmock` allows
+   `registry.example.com/fastmock:1.2` and `registry.example.com/fastmock@sha256:...`, but not
+   `registry.example.com/fastmock-other` or `registry.example.com/fastmock/other`. A prefix that ends with `:`
+   allows every tag of that repository. Without explicit prefixes only the repository of the default image is
+   allowed. Otherwise: `ImageNotAllowed`.
 2. **Secret opt-in.** Every Secret named in `storage.database`, `storage.valkey`, `adminTokensSecret`,
    `secretsSecret`, `oidc.clientSecretRef`, `mail.tlsSecretRef`, `mail.usersSecretRef` and `imagePullSecrets` must have the label `fastmock.franshub.io/allow-mount: "true"`. A Secret owner
    thereby agrees that FastMock pods may mount it. Otherwise: `SecretNotAllowed`. The same label is required on
    the ConfigMaps named in `access.configMapRef` and `oidc.caConfigMapRef` (otherwise `ConfigMapNotAllowed`),
-   since their content decides who may do what on the server and which identity provider it trusts.
+   since their content decides who may do what on the server and which identity provider it trusts, and on the
+   ConfigMaps named in `MockApi` `openapi.configMapRef` and `wiremock.configMapRef`, since the operator copies
+   their content into the server.
 3. **Reserved environment.** `spec.env` must not set `FASTMOCK_AUTH_DISABLED`, `FASTMOCK_ADMIN_TOKENS`,
    `FASTMOCK_ADMIN_TOKENS_FILE`, `FASTMOCK_ACCESS_FILE`, `FASTMOCK_ADMIN_ALLOWED_ORIGINS`, `FASTMOCK_SECRETS_DIR`, `FASTMOCK_SECRET_*`,
    `FASTMOCK_CALLBACK_DENIED_CIDRS`, `FASTMOCK_CALLBACK_ALLOWED_HOSTS`, `FASTMOCK_DATABASE_URL`,
    `FASTMOCK_VALKEY_URL`, `FASTMOCK_VALKEY_PREFIX`, `FASTMOCK_STORAGE`, `FASTMOCK_LISTEN`,
    `FASTMOCK_ADMIN_LISTEN`, `FASTMOCK_MAIL_ENABLED`, the `FASTMOCK_MAIL_*_LISTEN` variables,
-   `FASTMOCK_MAIL_TLS_CERT_FILE`, `FASTMOCK_MAIL_TLS_KEY_FILE`, `FASTMOCK_MAIL_SMTP_USERS`, any `FASTMOCK_OIDC_*`
-   or any `LD_*` variable (names are compared case-insensitively). Use the dedicated
-   fields instead. Otherwise: `EnvNotAllowed`.
+   `FASTMOCK_MAIL_TLS_CERT_FILE`, `FASTMOCK_MAIL_TLS_KEY_FILE`, `FASTMOCK_MAIL_SMTP_USERS`,
+   `FASTMOCK_CONTRACT_SECRETS`, `FASTMOCK_REDACT_HEADERS`, `FASTMOCK_REDACT_JSON_KEYS`,
+   `FASTMOCK_OUTBOUND_CA_FILE`, `FASTMOCK_CAPTURE_SOURCES_FILE`, any `FASTMOCK_OIDC_*`, `FASTMOCK_TLS_*` or
+   `FASTMOCK_DATABASE_SSL_*` variable, the certificate, key and CA files of client connections
+   (`FASTMOCK_*_TLS_CERT_FILE`, `FASTMOCK_*_TLS_KEY_FILE`, `FASTMOCK_*_TLS_CA_FILE`), `HTTP_PROXY`,
+   `HTTPS_PROXY`, `ALL_PROXY`, `NO_PROXY`, `SSL_CERT_FILE`, `SSL_CERT_DIR` or any `LD_*` variable (names are
+   compared case-insensitively). Use the dedicated fields instead. Otherwise: `EnvNotAllowed`.
 
 Combine these with a namespace-level policy engine (Kyverno, Gatekeeper) or `watchNamespace` if only some
 namespaces should get mock servers.
@@ -461,13 +485,15 @@ The chart grants the operator (as a ClusterRole, or a Role in `watchNamespace`):
 | `fastmock.franshub.io` | `fastmocks/finalizers` | update |
 | core | `secrets` | get, create, patch |
 | core | `configmaps` | get, list, watch, create, patch |
-| core | `services`, `serviceaccounts` | create, patch |
+| core | `services` | get, create, patch, delete |
+| core | `serviceaccounts` | get, create, patch |
 | `apps` | `deployments` | get, list, watch, create, patch |
 | `policy` | `poddisruptionbudgets` | get, create, patch, delete |
 | `gateway.networking.k8s.io` | `httproutes` | get, create, patch, delete |
 
 It lists and watches ConfigMaps carrying the label `fastmock.franshub.io/allow-mount=true`, reading only their
-metadata, so that changes to them reach the servers that use them at once. It watches only the Deployments it
+metadata, so that changes to them reach the servers that use them at once, and the `<name>-config` ConfigMaps it
+manages, so that edits to them are reverted. It watches only the Deployments it
 manages (label `app.kubernetes.io/managed-by=fastmock-operator`), for the `FastMock` status and to re-import the
 stubs of memory-mode servers after a restart. Secrets are only read by name: the
 content of those a `FastMock` or `MockApi` points at, and the label policy limits which of those it mounts. Users need RBAC on `fastmocks` and `mockapis` in their namespaces; reading the generated
@@ -512,6 +538,18 @@ every `FastMock` that does not pin `spec.image`. When the new server image adds 
 runs the new image. The same applies to `spec.mail`: apply the new CRD first (older CRDs drop the field), let every
 replica run an image with mail, then enable it; see the [mail upgrade notes](helm.md#upgrade-notes) for the
 `editor` role and the Valkey ACL.
+
+Operator releases that tighten the policies can refuse resources that were accepted before. Check these before
+upgrading from an earlier operator:
+
+- `MockApi` documents from `openapi.configMapRef` and `wiremock.configMapRef` need the label
+  `fastmock.franshub.io/allow-mount: "true"` on their ConfigMaps (otherwise `ConfigMapNotAllowed`).
+- An image prefix without a trailing `/` allows only that repository; add `/` to prefixes meant for a whole
+  registry or path (otherwise `ImageNotAllowed`).
+- `spec.env` refuses more variables (see [Policies](#policies)); a `FastMock` that sets one gets
+  `EnvNotAllowed` and keeps its running Deployment.
+- The server container reads its environment key by key instead of loading the whole `<name>-config`
+  ConfigMap, so the pods of every `FastMock` roll once after the upgrade.
 
 Uninstalling the chart leaves the CRDs and therefore all `FastMock`/`MockApi` resources and their objects in
 place. Delete the resources first if you want everything removed; deleting the CRDs deletes all resources of

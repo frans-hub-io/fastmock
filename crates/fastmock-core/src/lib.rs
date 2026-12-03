@@ -26,6 +26,7 @@ pub mod template;
 pub mod wiremock;
 pub mod ws_model;
 pub mod xml;
+pub mod yaml;
 
 pub use engine::{Engine, EngineResponse};
 pub use model::*;

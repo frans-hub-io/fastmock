@@ -1,0 +1,8 @@
+8f1c18fe14eef7034558e39e69939a6fdb468841:crates/fastmock-server/src/mail_webhooks.rs:private-key:1618
+8f1c18fe14eef7034558e39e69939a6fdb468841:crates/fastmock-server/src/mail_webhooks.rs:generic-api-key:1564
+d55fbb8a58877d315e15db46ed82a2dd08ccceec:docs/guide/mail.md:curl-auth-user:770
+d55fbb8a58877d315e15db46ed82a2dd08ccceec:docs/guide/mail.md:curl-auth-user:772
+d55fbb8a58877d315e15db46ed82a2dd08ccceec:docs/guide/mail.md:curl-auth-user:795
+5a0fa2b9bdd32eb37b6a9c1a5439307e7a133abc:crates/fastmock-server/tests/mail_providers.rs:generic-api-key:521
+24ebea0ef9128f1af79b0492c7e65f4e111918d9:crates/fastmock-server/tests/data/jwt-rs256.txt:jwt:1
+24ebea0ef9128f1af79b0492c7e65f4e111918d9:crates/fastmock-server/tests/data/jwt-ps256.txt:jwt:1

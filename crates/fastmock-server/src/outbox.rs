@@ -53,6 +53,11 @@ impl EgressPolicy {
                     o[12], o[13], o[14], o[15],
                 )));
             }
+            if seg[..4] == [0, 0, 0, 0] && seg[4] == 0xffff && seg[5] == 0 {
+                candidates.push(IpAddr::V4(std::net::Ipv4Addr::new(
+                    o[12], o[13], o[14], o[15],
+                )));
+            }
             if seg[0] == 0x64 && seg[1] == 0xff9b {
                 candidates.push(IpAddr::V4(std::net::Ipv4Addr::new(
                     o[12], o[13], o[14], o[15],
@@ -420,6 +425,11 @@ mod tests {
             "http://[::127.0.0.1]/",
             "http://[64:ff9b::a9fe:a9fe]/",
             "http://[2002:7f00:1::]/",
+            "http://[::ffff:0:7f00:1]/",
+            "http://[::ffff:0:a9fe:a9fe]/",
+            "http://168.63.129.16/",
+            "http://192.0.0.192/",
+            "http://[fd20:ce::254]/",
             "http://0.0.0.0/",
             "http://224.0.0.1/",
         ] {

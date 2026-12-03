@@ -344,6 +344,11 @@ importers set it. It accepts `[?(@.name =~ /Req.*/i)]`, `[?(@.status in ['A','B'
 (`$.order[?(@.qty > 1)]` matches `{"order": {"qty": 2}}`). `contains`, `subsetof`, `anyof` and `noneof` are not
 supported: the stub is rejected, and an import skips that mapping with a warning that names it.
 
+In both dialects an expression is at most 4096 bytes, nests at most 8 brackets and parentheses, has at most 16
+filters, and a query inside a filter that starts at the root (`$`) cannot use `..` (`$.book[?@.price <
+$.limit]` is fine, `$..*[?$..id]` is not, because it would walk the whole document for every node). The same
+limits apply to journal and capture searches and to the `jsonPath` and `jsonRemove` template helpers.
+
 ### xpath
 
 XPath 1.0 location paths: `/a/b`, `//b`, `*`, `@attr`, `text()`, predicates `[n]`, `[@a='v']`, `[child='v']`,
