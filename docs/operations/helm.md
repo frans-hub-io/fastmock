@@ -524,6 +524,12 @@ With `networkPolicy.enabled: true` the chart creates one policy for FastMock pod
   only from pods in the release namespace when empty), and with [mail](#mail) on the mail ports from `mailFrom`
   (or anywhere when empty). Set `adminFrom` when Prometheus, a Gateway or tests in other namespaces call the
   admin port.
+
+Gateways whose proxy is not a pod (Cilium's Gateway API and Ingress, for example, send traffic from the node's
+`ingress` identity) cannot be selected with `adminFrom`, because a Kubernetes NetworkPolicy only selects pods,
+namespaces and IP blocks. With such a Gateway, either allow it with the CNI's own policy next to the release (for
+Cilium, a `CiliumNetworkPolicy` with `fromEntities: [ingress]` on the admin port) or add the node CIDR as an
+`ipBlock` peer.
 - **egress** (with `egress.enabled`): DNS to `kube-dns`, the databases installed with the release (including the CloudNativePG cluster on port 5432), and your `egress.rules`. Callback
   receivers, proxy targets, Kafka, external PostgreSQL/Valkey and the OTLP collector must be covered by rules.
 
