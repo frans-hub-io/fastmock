@@ -11,18 +11,18 @@ license = "Apache-2.0"
 anyhow = "1"
 async-trait = "0.1"
 axum = { version = "0.8", features = ["macros", "multipart"] }
-base64 = "0.22"
+base64 = "0.23"
 bytes = "1"
 chrono = { version = "0.4", features = ["serde"] }
 handlebars = "6"
 hex = "0.4"
-hmac = "0.12"
+hmac = "0.13"
 http = "1"
-jsonschema = { version = "0.60", default-features = false }
+jsonschema = { version = "0.63", default-features = false }
 serde_yaml_ng = "0.10"
-metrics = "0.24"
-metrics-exporter-prometheus = { version = "0.18.3", default-features = false }
-rand = "0.9"
+metrics = "0.25"
+metrics-exporter-prometheus = { version = "0.19.0", default-features = false }
+rand = "0.10"
 rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
 tokio-rustls = { version = "0.26", default-features = false, features = ["ring", "tls12"] }
 hyper = { version = "1", features = ["server", "http1", "http2"] }
@@ -32,23 +32,23 @@ graphql-parser = "0.4"
 prost-reflect = { version = "0.16", features = ["serde"] }
 prost = "0.14"
 http-body-util = "0.1"
-redis = { version = "0.32", features = ["tokio-comp", "connection-manager", "script", "tokio-rustls-comp", "tls-rustls-webpki-roots"] }
+redis = { version = "1.8", features = ["tokio-comp", "connection-manager", "script", "tokio-rustls-comp", "tls-rustls-webpki-roots"] }
 regex = "1"
 reqwest = { version = "0.12", default-features = false, features = ["rustls-tls", "json"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = { version = "1", features = ["preserve_order"] }
 serde_json_path = "0.7"
-sha2 = "0.10"
-sqlx = { version = "0.8", default-features = false, features = ["runtime-tokio", "tls-rustls", "postgres", "uuid", "chrono", "json", "migrate", "macros"] }
+sha2 = "0.11"
+sqlx = { version = "0.9", default-features = false, features = ["runtime-tokio", "tls-rustls", "postgres", "uuid", "chrono", "json", "migrate", "macros"] }
 subtle = "2"
 thiserror = "2"
 tokio = { version = "1", features = ["full"] }
 tower = "0.5"
-tower-http = { version = "0.6", features = ["trace", "limit", "timeout", "request-id", "catch-panic"] }
+tower-http = { version = "0.7", features = ["trace", "limit", "timeout", "request-id", "catch-panic"] }
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["json", "env-filter"] }
 uuid = { version = "1", features = ["v4", "v7", "serde"] }
-utoipa = { version = "5", features = ["chrono", "uuid", "preserve_order", "axum_extras"] }
+utoipa = { version = "6", features = ["chrono", "uuid", "preserve_order", "axum_extras"] }
 franshub-access = { git = "https://github.com/frans-hub-io/franshub-platform", rev = "7d774e8684fd8c2afe8062988ca53ac8e9ebdaab" }
 franshub-auth = { git = "https://github.com/frans-hub-io/franshub-platform", rev = "7d774e8684fd8c2afe8062988ca53ac8e9ebdaab" }
 franshub-http = { git = "https://github.com/frans-hub-io/franshub-platform", rev = "7d774e8684fd8c2afe8062988ca53ac8e9ebdaab" }
@@ -61,13 +61,13 @@ fastmock-kafka = { path = "crates/fastmock-kafka" }
 fastmock-brokers = { path = "crates/fastmock-brokers" }
 fastmock-mail = { path = "crates/fastmock-mail" }
 mail-builder = { version = "=2.0.1", default-features = false }
-mail-parser = { version = "=1.0.1", features = ["full_encoding"] }
-apache-avro = "0.22"
+mail-parser = { version = "=1.0.3", features = ["full_encoding"] }
+apache-avro = "0.23"
 rskafka = { version = "0.6", default-features = false, features = ["transport-tls"] }
 webpki-roots = "1"
-lapin = { version = "=4.12.3", default-features = false, features = ["tokio", "rustls--ring", "rustls-webpki-roots-certs"] }
+lapin = { version = "=4.13.0", default-features = false, features = ["tokio", "rustls--ring", "rustls-webpki-roots-certs"] }
 rumqttc = { version = "=0.25.1", default-features = false }
-rmcp = { version = "=3.9.0", default-features = false, features = ["server", "macros", "transport-streamable-http-server"] }
+rmcp = { version = "=3.12.0", default-features = false, features = ["server", "macros", "transport-streamable-http-server"] }
 schemars = { version = "1", features = ["uuid1", "chrono04"] }
 
 [profile.release]
