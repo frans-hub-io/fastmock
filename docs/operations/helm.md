@@ -740,6 +740,7 @@ start-up: after rotating it, `kubectl rollout restart deploy/<fullname>`.
   in `postgres` mode and a restricted Valkey ACL user, add the channel rule `&<prefix>mail:events:*` and
   `+publish +psubscribe`; otherwise the pods stop at start-up. With per-table grants, grant the new tables before
   upgrading.
+- **FastMock 0.1.0** (same chart versions as 0.1.0-rc.1): no changes since 0.1.0-rc.1.
 - **FastMock 0.1.0-rc.1** (charts `fastmock` 0.4.0 and `fastmock-operator` 0.3.0): one migration adds the columns
   `fm_outbox.templated_host` and `fm_outbox.hops`; with per-table grants, allow it before upgrading (older replicas
   keep working during a rolling update). Callbacks whose host comes from a template need their hosts in

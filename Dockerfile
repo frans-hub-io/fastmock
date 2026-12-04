@@ -35,7 +35,7 @@ RUN target="$(uname -m)-unknown-linux-musl" \
  && install -D -m 0755 "target/$target/release/fastmock-operator" /out/operator/usr/local/bin/fastmock-operator
 
 FROM ${RUNTIME_IMAGE} AS operator
-ARG VERSION=0.1.0-rc.1
+ARG VERSION=0.1.0
 ARG REVISION=unknown
 LABEL org.opencontainers.image.title="FastMock operator" \
       org.opencontainers.image.description="Kubernetes operator for FastMock servers and mock APIs" \
@@ -52,7 +52,7 @@ EXPOSE 8081
 ENTRYPOINT ["/usr/local/bin/fastmock-operator"]
 
 FROM ${RUNTIME_IMAGE} AS server
-ARG VERSION=0.1.0-rc.1
+ARG VERSION=0.1.0
 ARG REVISION=unknown
 LABEL org.opencontainers.image.title="FastMock" \
       org.opencontainers.image.description="API mock server with durable callbacks, shared state, message brokers and full observability" \

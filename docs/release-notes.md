@@ -1,5 +1,29 @@
 # Release notes
 
+## 0.1.0
+
+Published as `franshub/fastmock:0.1.0` and `franshub/fastmock-operator:0.1.0` for `linux/amd64` and `linux/arm64`.
+Helm charts: `fastmock` 0.4.0 and `fastmock-operator` 0.3.0. This is the first stable release.
+
+FastMock is an API mock server for test environments. It mocks HTTP, HTTPS with mTLS, gRPC, GraphQL, SOAP,
+WebSocket and Server-Sent Events, publishes Kafka, MQTT and AMQP messages, captures the messages an application
+publishes so tests can wait for and verify them, and sends durable, signed callbacks with retries. State lives in
+PostgreSQL and Valkey, so any number of replicas share stubs, scenarios, the journal and the callback queue. It runs
+as a single binary or container, as a Helm release, or through a Kubernetes operator.
+
+Highlights since the first development release:
+
+- MQTT and AMQP publishing, AsyncAPI mocks and message capture from Kafka, MQTT and AMQP, with per-space allow-lists.
+- Mock MCP servers, and MCP access to the admin API for coding agents.
+- Spaces with roles, tokens, egress lists and stub secrets; one egress policy for every outbound call.
+- The request journal with trace ids and injected faults; imports from WireMock, MockServer, OpenAPI, AsyncAPI,
+  Postman, HAR, WSDL, GraphQL and Microcks.
+- A Helm chart and an operator with namespace-scoped RBAC and static, non-root images.
+
+It contains no changes beyond 0.1.0-rc.1 except documentation (the Helm notes on reaching the admin port through the
+NetworkPolicy). Upgrading from 0.1.0-rc.1 needs no action. From an older version, read the
+[0.1.0-rc.1](#010-rc1) section and the [Helm upgrade notes](operations/helm.md#upgrade-notes).
+
 ## 0.1.0-rc.1
 
 Published as `franshub/fastmock:0.1.0-rc.1` and `franshub/fastmock-operator:0.1.0-rc.1` for `linux/amd64` and

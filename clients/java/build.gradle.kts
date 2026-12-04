@@ -4,7 +4,7 @@ plugins {
 }
 
 group = "io.franshub"
-version = "0.1.0-rc.1"
+version = "0.1.0"
 
 java {
     toolchain {

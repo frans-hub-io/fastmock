@@ -6,6 +6,8 @@ mocks, captures the messages an application publishes so tests can wait for and 
 replicas share stubs, scenarios, the request journal and the callback queue. It runs as a single binary or
 container, as a Helm release, or through a Kubernetes operator.
 
+Status: stable (`0.1.0`).
+
 The control plane (admin API, web UI, OpenAPI description, metrics, health) listens on its own port and always
 requires a token.
 
