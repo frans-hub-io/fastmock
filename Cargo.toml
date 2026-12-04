@@ -48,7 +48,7 @@ tower-http = { version = "0.6", features = ["trace", "limit", "timeout", "reques
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["json", "env-filter"] }
 uuid = { version = "1", features = ["v4", "v7", "serde"] }
-utoipa = { version = "5", features = ["chrono", "uuid", "preserve_order", "axum_extras"] }
+utoipa = { version = "6", features = ["chrono", "uuid", "preserve_order", "axum_extras"] }
 franshub-access = { git = "https://github.com/frans-hub-io/franshub-platform", rev = "7d774e8684fd8c2afe8062988ca53ac8e9ebdaab" }
 franshub-auth = { git = "https://github.com/frans-hub-io/franshub-platform", rev = "7d774e8684fd8c2afe8062988ca53ac8e9ebdaab" }
 franshub-http = { git = "https://github.com/frans-hub-io/franshub-platform", rev = "7d774e8684fd8c2afe8062988ca53ac8e9ebdaab" }
