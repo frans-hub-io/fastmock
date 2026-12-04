@@ -9,9 +9,9 @@ updates:
       interval: weekly
     open-pull-requests-limit: 10
     groups:
-      cargo:
-        patterns:
-          - "*"
+      cargo-patch:
+        update-types:
+          - patch
 
   - package-ecosystem: npm
     directory: /ui
@@ -19,33 +19,37 @@ updates:
       interval: weekly
     open-pull-requests-limit: 10
     groups:
-      npm:
-        patterns:
-          - "*"
+      npm-minor-patch:
+        update-types:
+          - minor
+          - patch
 
   - package-ecosystem: github-actions
     directory: /
     schedule:
       interval: weekly
     groups:
-      github-actions:
-        patterns:
-          - "*"
+      github-actions-minor-patch:
+        update-types:
+          - minor
+          - patch
 
   - package-ecosystem: docker
     directory: /
     schedule:
       interval: weekly
     groups:
-      docker:
-        patterns:
-          - "*"
+      docker-minor-patch:
+        update-types:
+          - minor
+          - patch
 
   - package-ecosystem: gradle
     directory: /clients/java
     schedule:
       interval: weekly
     groups:
-      gradle:
-        patterns:
-          - "*"
+      gradle-minor-patch:
+        update-types:
+          - minor
+          - patch
