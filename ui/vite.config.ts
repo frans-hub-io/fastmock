@@ -29,12 +29,18 @@ export default defineConfig({
     chunkSizeWarningLimit: 2500,
     rolldownOptions: {
       output: {
-        manualChunks(id: string) {
-          if (id.includes('node_modules/swagger-ui-dist')) return 'swagger';
-          if (id.includes('node_modules/@codemirror') || id.includes('node_modules/@lezer')) return 'codemirror';
-          if (id.includes('node_modules/@mantine') || id.includes('node_modules/@floating-ui')) return 'mantine';
-          if (id.includes('node_modules/react') || id.includes('node_modules/scheduler')) return 'react';
-          return undefined;
+        codeSplitting: {
+          groups: [
+            {
+              name(id: string) {
+                if (id.includes('node_modules/swagger-ui-dist')) return 'swagger';
+                if (id.includes('node_modules/@codemirror') || id.includes('node_modules/@lezer')) return 'codemirror';
+                if (id.includes('node_modules/@mantine') || id.includes('node_modules/@floating-ui')) return 'mantine';
+                if (id.includes('node_modules/react') || id.includes('node_modules/scheduler')) return 'react';
+                return null;
+              },
+            },
+          ],
         },
       },
     },
