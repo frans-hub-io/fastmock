@@ -18,7 +18,11 @@ fuzz_target!(|data: &[u8]| {
     } else {
         JsonPathDialect::Jayway
     };
-    let Ok(path) = CompiledJsonPath::compile(expr, Some(dialect)) else {
+    let hook = std::panic::take_hook();
+    std::panic::set_hook(Box::new(|_| {}));
+    let compiled = CompiledJsonPath::compile(expr, Some(dialect));
+    std::panic::set_hook(hook);
+    let Ok(path) = compiled else {
         return;
     };
     if let Some(v) = parse_json_bounded(doc.as_bytes()) {

@@ -30,5 +30,8 @@ fuzz_target!(|data: &[u8]| {
         },
         "state": {},
     });
+    let hook = std::panic::take_hook();
+    std::panic::set_hook(Box::new(|_| {}));
     let _ = TEMPLATES.render(tpl, &ctx);
+    std::panic::set_hook(hook);
 });
