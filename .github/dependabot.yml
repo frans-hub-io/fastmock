@@ -12,6 +12,10 @@ updates:
       cargo-patch:
         update-types:
           - patch
+      cargo-breaking:
+        update-types:
+          - minor
+          - major
 
   - package-ecosystem: npm
     directory: /ui
@@ -23,6 +27,9 @@ updates:
         update-types:
           - minor
           - patch
+      npm-major:
+        update-types:
+          - major
 
   - package-ecosystem: github-actions
     directory: /
