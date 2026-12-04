@@ -62,7 +62,7 @@ fastmock-brokers = { path = "crates/fastmock-brokers" }
 fastmock-mail = { path = "crates/fastmock-mail" }
 mail-builder = { version = "=2.0.1", default-features = false }
 mail-parser = { version = "=1.0.1", features = ["full_encoding"] }
-apache-avro = "0.22"
+apache-avro = "0.23"
 rskafka = { version = "0.6", default-features = false, features = ["transport-tls"] }
 webpki-roots = "1"
 lapin = { version = "=4.12.3", default-features = false, features = ["tokio", "rustls--ring", "rustls-webpki-roots-certs"] }
