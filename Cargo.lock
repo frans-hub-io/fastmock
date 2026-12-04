@@ -1375,7 +1375,7 @@ dependencies = [
  "fastmock-kafka",
  "futures-util",
  "lapin",
- "metrics",
+ "metrics 0.24.6",
  "rand 0.9.5",
  "rcgen",
  "rumqttc",
@@ -1405,7 +1405,7 @@ dependencies = [
  "hmac",
  "http",
  "jsonschema",
- "metrics",
+ "metrics 0.24.6",
  "prost",
  "prost-reflect",
  "rand 0.9.5",
@@ -1461,7 +1461,7 @@ dependencies = [
  "imap-types",
  "mail-builder",
  "mail-parser",
- "metrics",
+ "metrics 0.24.6",
  "rand 0.9.5",
  "rcgen",
  "regex",
@@ -1491,8 +1491,8 @@ dependencies = [
  "hex",
  "k8s-openapi",
  "kube",
- "metrics",
- "metrics-exporter-prometheus",
+ "metrics 0.24.6",
+ "metrics-exporter-prometheus 0.19.0",
  "rand 0.9.5",
  "reqwest 0.12.28",
  "rustls",
@@ -1539,8 +1539,8 @@ dependencies = [
  "hyper",
  "hyper-util",
  "ipnet",
- "metrics",
- "metrics-exporter-prometheus",
+ "metrics 0.24.6",
+ "metrics-exporter-prometheus 0.19.0",
  "miniz_oxide",
  "opentelemetry",
  "prost",
@@ -1590,7 +1590,7 @@ dependencies = [
  "fastmock-core",
  "futures-util",
  "hex",
- "metrics",
+ "metrics 0.24.6",
  "rcgen",
  "redis",
  "rustls",
@@ -1735,7 +1735,7 @@ dependencies = [
  "franshub-http",
  "franshub-oidc",
  "hex",
- "metrics",
+ "metrics 0.24.6",
  "rand 0.9.5",
  "serde",
  "serde_json",
@@ -1758,7 +1758,7 @@ dependencies = [
  "http",
  "hyper",
  "hyper-util",
- "metrics",
+ "metrics 0.24.6",
  "rand 0.9.5",
  "rust-embed",
  "rustls",
@@ -1780,8 +1780,8 @@ dependencies = [
  "axum",
  "hex",
  "http",
- "metrics",
- "metrics-exporter-prometheus",
+ "metrics 0.24.6",
+ "metrics-exporter-prometheus 0.18.3",
  "opentelemetry",
  "opentelemetry-appender-tracing",
  "opentelemetry-otlp",
@@ -1808,7 +1808,7 @@ dependencies = [
  "franshub-access",
  "franshub-http",
  "hex",
- "metrics",
+ "metrics 0.24.6",
  "rand 0.9.5",
  "reqwest 0.12.28",
  "ring",
@@ -3133,6 +3133,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "metrics"
+version = "0.25.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "eb1b882a87a42420c952fbb7173ff4fa5d380b51eb26c95bf77435811201db7a"
+dependencies = [
+ "portable-atomic",
+ "rapidhash",
+]
+
+[[package]]
 name = "metrics-exporter-prometheus"
 version = "0.18.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -3141,8 +3151,23 @@ dependencies = [
  "base64 0.22.1",
  "evmap",
  "indexmap",
- "metrics",
- "metrics-util",
+ "metrics 0.24.6",
+ "metrics-util 0.20.4",
+ "quanta",
+ "thiserror 2.0.21",
+]
+
+[[package]]
+name = "metrics-exporter-prometheus"
+version = "0.19.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "35b1bf7b78f45da08f1b25d6ca972ba8ea827ecb212ce84ea9356ccc0d34887f"
+dependencies = [
+ "base64 0.23.1",
+ "evmap",
+ "indexmap",
+ "metrics 0.25.1",
+ "metrics-util 0.21.0",
  "quanta",
  "thiserror 2.0.21",
 ]
@@ -3156,12 +3181,29 @@ dependencies = [
  "crossbeam-epoch",
  "crossbeam-utils",
  "hashbrown 0.16.1",
- "metrics",
+ "metrics 0.24.6",
  "quanta",
  "rand 0.9.5",
- "rand_xoshiro",
+ "rand_xoshiro 0.7.0",
  "rapidhash",
- "sketches-ddsketch",
+ "sketches-ddsketch 0.3.2",
+]
+
+[[package]]
+name = "metrics-util"
+version = "0.21.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "d79fb220b4d9d7f17069360c58dfcefa37cc9d1eb455b340de00551d14139d89"
+dependencies = [
+ "crossbeam-utils",
+ "hashbrown 0.17.1",
+ "loom",
+ "metrics 0.25.1",
+ "quanta",
+ "rand 0.10.4",
+ "rand_xoshiro 0.8.2",
+ "rapidhash",
+ "sketches-ddsketch 0.4.2",
 ]
 
 [[package]]
@@ -4172,6 +4214,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "rand_xoshiro"
+version = "0.8.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "905ba3ffb2d41441ed3382287a8c9d7cde1bdf49c33db808956e9f01ebb13436"
+dependencies = [
+ "rand_core 0.10.1",
+]
+
+[[package]]
 name = "rapidhash"
 version = "4.5.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -5118,6 +5169,12 @@ name = "sketches-ddsketch"
 version = "0.3.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "45f82fa313d625dd72aaa65ec0c9f8c95407add0510c1bef3c18ea7257ec34ce"
+
+[[package]]
+name = "sketches-ddsketch"
+version = "0.4.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "e53e2f8d4e9c692f23a90208fad6a64862f413e286d533f1f649f160e2d5caee"
 
 [[package]]
 name = "slab"
@@ -6320,7 +6377,7 @@ version = "0.1.11"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "c2a7b1c03c876122aa43f3020e6c3c3ee5c05081c9a00739faf7503aeba10d22"
 dependencies = [
- "windows-sys 0.48.0",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
