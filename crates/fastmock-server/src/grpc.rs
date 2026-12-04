@@ -9,7 +9,7 @@ use prost_reflect::prost_types::field_descriptor_proto::{Label, Type};
 use prost_reflect::prost_types::{
     DescriptorProto, FieldDescriptorProto, FileDescriptorProto, MessageOptions,
 };
-use prost_reflect::{DescriptorPool, DynamicMessage, MethodDescriptor, ReflectMessage};
+use prost_reflect::{DescriptorPool, DynamicMessage, MethodDescriptor};
 use serde_json::{Value, json};
 use tokio::sync::RwLock;
 
@@ -109,15 +109,9 @@ pub async fn check_compatible(app: &AppState, name: &str, bytes: &[u8]) -> anyho
     Ok(())
 }
 
-/// Adds a `FileDescriptorSet` to a pool. prost-reflect can panic while describing some malformed
-/// sets; that is reported as an invalid set.
+/// Adds a `FileDescriptorSet` to a pool; see [`fastmock_core::protobuf::add_descriptor_set`].
 fn decode_set(pool: &mut DescriptorPool, bytes: &[u8]) -> anyhow::Result<()> {
-    match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-        pool.decode_file_descriptor_set(bytes)
-    })) {
-        Ok(r) => r.map_err(anyhow::Error::from),
-        Err(_) => Err(anyhow::anyhow!("the descriptor set is malformed")),
-    }
+    fastmock_core::protobuf::add_descriptor_set(pool, bytes)
 }
 
 pub fn validate_descriptor_set(bytes: &[u8]) -> anyhow::Result<Vec<String>> {
@@ -258,7 +252,7 @@ pub fn frame(payload: &[u8], gzip_it: bool) -> Bytes {
 }
 
 pub fn encode_message(method: &MethodDescriptor, json: &Value) -> Result<Vec<u8>, String> {
-    let msg = DynamicMessage::deserialize(method.output(), json.clone()).map_err(|e| {
+    let msg = fastmock_core::protobuf::message_from_json(method.output(), json).map_err(|e| {
         format!(
             "stub message does not fit {}: {e}",
             method.output().full_name()
@@ -267,141 +261,9 @@ pub fn encode_message(method: &MethodDescriptor, json: &Value) -> Result<Vec<u8>
     Ok(msg.encode_to_vec())
 }
 
-/// `google.protobuf.Any` values nested in each other that a message may have. The JSON form decodes
-/// the payload of every `Any` again, without the nesting limit of the first decode, so a deep chain
-/// would overflow the stack.
-pub const MAX_ANY_DEPTH: usize = 16;
-
-/// Message nesting (counting the messages inside `Any` values) walked before giving up.
-const MAX_WALK_DEPTH: usize = 512;
-
-fn any_nesting_ok(msg: &DynamicMessage, any_depth: usize, depth: usize) -> bool {
-    if depth > MAX_WALK_DEPTH {
-        return false;
-    }
-    let desc = msg.descriptor();
-    if desc.full_name() == "google.protobuf.Any" {
-        if any_depth >= MAX_ANY_DEPTH {
-            return false;
-        }
-        let url = msg.get_field_by_name("type_url");
-        let value = msg.get_field_by_name("value");
-        let (Some(url), Some(value)) = (
-            url.as_deref().and_then(|v| v.as_str()),
-            value.as_deref().and_then(|v| v.as_bytes()),
-        ) else {
-            return true;
-        };
-        let name = url.rsplit('/').next().unwrap_or(url);
-        return match desc.parent_pool().get_message_by_name(name) {
-            Some(inner) => match DynamicMessage::decode(inner, value.clone()) {
-                Ok(m) => any_nesting_ok(&m, any_depth + 1, depth + 1),
-                Err(_) => true,
-            },
-            None => true,
-        };
-    }
-    fn value_ok(v: &prost_reflect::Value, any_depth: usize, depth: usize) -> bool {
-        match v {
-            prost_reflect::Value::Message(m) => any_nesting_ok(m, any_depth, depth),
-            prost_reflect::Value::List(l) => l.iter().all(|x| value_ok(x, any_depth, depth)),
-            prost_reflect::Value::Map(m) => m.values().all(|x| value_ok(x, any_depth, depth)),
-            _ => true,
-        }
-    }
-    msg.fields().all(|(_, v)| value_ok(v, any_depth, depth + 1))
-}
-
-/// The JSON form of a decoded message, refused when `Any` values nest deeper than [`MAX_ANY_DEPTH`].
-pub fn message_json(msg: &DynamicMessage) -> Result<Value, String> {
-    if !any_nesting_ok(msg, 0, 0) {
-        return Err(format!(
-            "cannot decode {}: google.protobuf.Any values nest deeper than {MAX_ANY_DEPTH}",
-            msg.descriptor().full_name()
-        ));
-    }
-    serde_json::to_value(msg).map_err(|e| e.to_string())
-}
-
-/// Values one message may decode into. A packed repeated field turns every byte into a value, and each
-/// value costs far more memory decoded and as JSON than on the wire.
-pub const MAX_DECODED_VALUES: usize = 1_000_000;
-
-/// An upper bound of the values `payload` decodes into (fields, list items, map entries, nested
-/// messages), read from the wire format without decoding it.
-pub fn decoded_values(desc: &prost_reflect::MessageDescriptor, payload: &[u8]) -> usize {
-    fn walk(desc: &prost_reflect::MessageDescriptor, mut buf: &[u8], depth: usize) -> usize {
-        use prost::encoding::decode_varint;
-        use prost_reflect::Kind;
-        if depth > 100 {
-            return usize::MAX;
-        }
-        let any = desc.full_name() == "google.protobuf.Any";
-        let mut n = 1usize;
-        while !buf.is_empty() {
-            let Ok(key) = decode_varint(&mut buf) else {
-                return n;
-            };
-            n = n.saturating_add(1);
-            let number = (key >> 3) as u32;
-            match key & 7 {
-                0 => {
-                    if decode_varint(&mut buf).is_err() {
-                        return n;
-                    }
-                }
-                1 | 5 => {
-                    let w = if key & 7 == 1 { 8 } else { 4 };
-                    if buf.len() < w {
-                        return n;
-                    }
-                    buf = &buf[w..];
-                }
-                2 => {
-                    let Ok(len) = decode_varint(&mut buf) else {
-                        return n;
-                    };
-                    let Ok(len) = usize::try_from(len) else {
-                        return n;
-                    };
-                    if buf.len() < len {
-                        return n;
-                    }
-                    let (chunk, rest) = buf.split_at(len);
-                    buf = rest;
-                    if any && number == 2 {
-                        n = n.saturating_add(chunk.len());
-                        continue;
-                    }
-                    if let Some(f) = desc.get_field(number) {
-                        match f.kind() {
-                            Kind::Message(m) => n = n.saturating_add(walk(&m, chunk, depth + 1)),
-                            Kind::String | Kind::Bytes => {}
-                            _ if f.is_list() => n = n.saturating_add(chunk.len()),
-                            _ => {}
-                        }
-                    }
-                }
-                _ => {}
-            }
-        }
-        n
-    }
-    walk(desc, payload, 0)
-}
-
-fn decode_bounded(desc: prost_reflect::MessageDescriptor, payload: &[u8]) -> Result<Value, String> {
-    if decoded_values(&desc, payload) > MAX_DECODED_VALUES {
-        return Err(format!(
-            "cannot decode {}: the message holds more than {MAX_DECODED_VALUES} values",
-            desc.full_name()
-        ));
-    }
-    let name = desc.full_name().to_string();
-    let msg =
-        DynamicMessage::decode(desc, payload).map_err(|e| format!("cannot decode {name}: {e}"))?;
-    message_json(&msg)
-}
+pub use fastmock_core::protobuf::{
+    MAX_ANY_DEPTH, MAX_DECODED_VALUES, decode_bounded, decoded_values, message_json,
+};
 
 pub fn decode_message(method: &MethodDescriptor, payload: &[u8]) -> Result<Value, String> {
     decode_bounded(method.input(), payload)
@@ -496,7 +358,7 @@ pub fn status_details(
         .get_message_by_name("google.rpc.Status")
         .ok_or_else(|| "google.rpc.Status is not available".to_string())?;
     let v = json!({"code": code, "message": message, "details": details});
-    let msg = DynamicMessage::deserialize(desc, v)
+    let msg = fastmock_core::protobuf::message_from_json(desc, &v)
         .map_err(|e| format!("status details cannot be encoded: {e}"))?;
     Ok(B64_NO_PAD.encode(msg.encode_to_vec()))
 }
@@ -803,6 +665,21 @@ mod tests {
     fn malformed_descriptor_sets_are_errors_not_panics() {
         let e = validate_descriptor_set(&[0x0a, 0x05, 0x4a, 0x80, 0x00, 0x62, 0x00]).unwrap_err();
         assert!(e.to_string().contains("malformed"), "{e}");
+    }
+
+    #[test]
+    fn descriptor_sets_importing_themselves_are_errors_not_stack_overflows() {
+        let crash = [0x0a, 0x04, 0x50, 0x00, 0x1a, 0x00];
+        let e = std::thread::Builder::new()
+            .stack_size(2 * 1024 * 1024)
+            .spawn(move || validate_descriptor_set(&crash).unwrap_err().to_string())
+            .unwrap()
+            .join()
+            .unwrap();
+        assert!(e.contains("import each other in a cycle"), "{e}");
+        let mut pool = DescriptorPool::new();
+        assert!(decode_set(&mut pool, &crash).is_err());
+        assert_eq!(pool.files().len(), 0);
     }
 
     #[test]
