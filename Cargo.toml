@@ -18,7 +18,7 @@ handlebars = "6"
 hex = "0.4"
 hmac = "0.12"
 http = "1"
-jsonschema = { version = "0.60", default-features = false }
+jsonschema = { version = "0.64", default-features = false }
 serde_yaml_ng = "0.10"
 metrics = "0.24"
 metrics-exporter-prometheus = { version = "0.18.3", default-features = false }
