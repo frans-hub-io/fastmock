@@ -77,8 +77,13 @@ describe('stubs list', () => {
     await waitFor(() => expect(calls.some((c) => c.method === 'PATCH' && c.body === '{"enabled":false}')).toBe(true));
     const patch = calls.find((c) => c.method === 'PATCH');
     expect(patch?.headers.get('content-type')).toBe('application/merge-patch+json');
-    await userEvent.click(within(row).getByRole('button', { name: /actions for hello/i }));
-    await userEvent.click(await screen.findByRole('menuitem', { name: /delete/i }));
+    const patchAt = calls.findIndex((c) => c.method === 'PATCH');
+    await waitFor(() =>
+      expect(calls.slice(patchAt + 1).some((c) => c.method === 'GET' && c.url.startsWith('/__admin/stubs'))).toBe(true),
+    );
+    const fresh = await screen.findByTestId('stub-row');
+    await userEvent.click(within(fresh).getByRole('button', { name: /actions for hello/i }));
+    await userEvent.click(await screen.findByRole('menuitem', { name: /delete/i }, { timeout: 3000 }));
     expect(calls.some((c) => c.method === 'DELETE')).toBe(false);
     await userEvent.click(await screen.findByTestId('confirm-button'));
     await waitFor(() => expect(calls.some((c) => c.method === 'DELETE' && c.url === `/__admin/stubs/${STUB.id}`)).toBe(true));

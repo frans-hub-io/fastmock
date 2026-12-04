@@ -19,6 +19,7 @@ pub mod outbound;
 pub mod ownership;
 pub mod plugin;
 pub mod postman;
+pub mod protobuf;
 pub mod request;
 pub mod soap;
 pub mod storage;
