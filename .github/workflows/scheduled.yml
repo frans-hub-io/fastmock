@@ -1,0 +1,98 @@
+name: scheduled
+
+on:
+  schedule:
+    - cron: "29 4 * * *"
+    - cron: "47 6 * * 3"
+  workflow_dispatch:
+    inputs:
+      job:
+        description: Job to run
+        type: choice
+        default: audit
+        options:
+          - audit
+          - keepalive
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: never
+  CARGO_INCREMENTAL: "0"
+  CARGO_NET_RETRY: "10"
+  RUST_TOOLCHAIN: 1.100.0
+  CARGO_DENY_VERSION: 0.22.2
+  CARGO_AUDIT_VERSION: 0.23.0
+
+jobs:
+  audit:
+    name: cargo deny and cargo audit on main
+    if: ${{ (github.event_name == 'schedule' && github.event.schedule == '29 4 * * *') || (github.event_name == 'workflow_dispatch' && inputs.job == 'audit') }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    permissions:
+      contents: read
+      issues: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: main
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@df2a88e9fe4098bad09cb42c3dec7187f15861fc
+        with:
+          toolchain: ${{ env.RUST_TOOLCHAIN }}
+      - uses: taiki-e/install-action@43dc658ea8a4fa76c68a84c0acd17c34169b6e2a
+        with:
+          tool: cargo-deny@${{ env.CARGO_DENY_VERSION }},cargo-audit@${{ env.CARGO_AUDIT_VERSION }}
+      - id: check
+        run: |
+          set +e
+          cargo deny --locked --color never check advisories bans licenses sources > "$RUNNER_TEMP/deny.log" 2>&1
+          deny=$?
+          audit=0
+          : > "$RUNNER_TEMP/audit.log"
+          for lock in Cargo.lock fuzz/Cargo.lock crates/fastmock-mail/fuzz/Cargo.lock; do
+            echo "-- $lock" >> "$RUNNER_TEMP/audit.log"
+            cargo audit --color never -f "$lock" >> "$RUNNER_TEMP/audit.log" 2>&1 || audit=1
+          done
+          {
+            echo "== cargo deny (exit $deny)"
+            tail -n 200 "$RUNNER_TEMP/deny.log"
+            echo "== cargo audit (exit $audit)"
+            tail -n 200 "$RUNNER_TEMP/audit.log"
+          } > "$RUNNER_TEMP/report.log"
+          cat "$RUNNER_TEMP/report.log"
+          if [ "$deny" -eq 0 ] && [ "$audit" -eq 0 ]; then
+            echo "state=ok" >> "$GITHUB_OUTPUT"
+          else
+            echo "state=failed" >> "$GITHUB_OUTPUT"
+          fi
+      - name: open, refresh or close the issue
+        env:
+          GH_TOKEN: ${{ github.token }}
+          STATE: ${{ steps.check.outputs.state }}
+        run: bash .github/scripts/audit-issue.sh "$STATE" "$RUNNER_TEMP/report.log"
+      - if: ${{ steps.check.outputs.state == 'failed' }}
+        run: |
+          echo "::error::cargo deny or cargo audit failed"
+          exit 1
+
+  keepalive:
+    name: keep scheduled workflows enabled
+    if: ${{ (github.event_name == 'schedule' && github.event.schedule == '47 6 * * 3') || (github.event_name == 'workflow_dispatch' && inputs.job == 'keepalive') }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      actions: write
+    steps:
+      - env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          gh api "repos/$GITHUB_REPOSITORY/actions/workflows" --paginate \
+            --jq '.workflows[] | select(.state != "disabled_manually") | "\(.id) \(.path)"' |
+          while read -r id path; do
+            gh api -X PUT "repos/$GITHUB_REPOSITORY/actions/workflows/$id/enable"
+            echo "enabled $path"
+          done
