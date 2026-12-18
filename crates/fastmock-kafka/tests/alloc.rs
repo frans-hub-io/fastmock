@@ -1,5 +1,15 @@
 use apache_avro::Schema;
 use fastmock_kafka::{decode_avro, limit_decode_allocation};
+use std::sync::Once;
+
+static INIT: Once = Once::new();
+
+/// The decode allocation limit is process-wide and the first call fixes it, so every test in this binary sets it first.
+fn init() {
+    INIT.call_once(|| {
+        assert_eq!(limit_decode_allocation(1024 * 1024), 1024 * 1024);
+    });
+}
 
 fn varint(mut n: u64) -> Vec<u8> {
     let mut out = Vec::new();
@@ -20,7 +30,7 @@ fn zigzag(n: i64) -> u64 {
 
 #[test]
 fn tiny_messages_that_declare_huge_values_are_refused() {
-    assert_eq!(limit_decode_allocation(1024 * 1024), 1024 * 1024);
+    init();
     assert_eq!(
         limit_decode_allocation(16),
         1024 * 1024,
@@ -54,6 +64,7 @@ fn tiny_messages_that_declare_huge_values_are_refused() {
 
 #[test]
 fn arrays_of_zero_size_items_are_not_decoded() {
+    init();
     let nested =
         Schema::parse_str(r#"{"type":"array","items":{"type":"array","items":"null"}}"#).unwrap();
     let mut body = vec![0, 0, 0, 0, 1];
@@ -94,6 +105,7 @@ fn arrays_of_zero_size_items_are_not_decoded() {
 
 #[test]
 fn recursive_schemas_are_not_decoded() {
+    init();
     let list = Schema::parse_str(
         r#"{"type":"record","name":"L","fields":[{"name":"next","type":["null","L"]}]}"#,
     )
