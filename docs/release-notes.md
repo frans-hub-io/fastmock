@@ -13,16 +13,25 @@ as a single binary or container, as a Helm release, or through a Kubernetes oper
 
 Highlights since the first development release:
 
-- MQTT and AMQP publishing, AsyncAPI mocks and message capture from Kafka, MQTT and AMQP, with per-space allow-lists.
-- Mock MCP servers, and MCP access to the admin API for coding agents.
-- Spaces with roles, tokens, egress lists and stub secrets; one egress policy for every outbound call.
-- The request journal with trace ids and injected faults; imports from WireMock, MockServer, OpenAPI, AsyncAPI,
-  Postman, HAR, WSDL, GraphQL and Microcks.
-- A Helm chart and an operator with namespace-scoped RBAC and static, non-root images.
+- **Messaging.** MQTT and AMQP publishing, AsyncAPI mocks and message capture from Kafka, MQTT and AMQP, with
+  per-space allow-lists. See [MQTT and AMQP](guide/mqtt-amqp.md) and [Message capture](guide/message-capture.md).
+- **MCP.** Mock MCP servers, and MCP access to the admin API for coding agents. See
+  [Mock MCP servers](guide/mock-mcp-servers.md) and [MCP for coding agents](guide/mcp.md).
+- **Access and egress.** Spaces with roles, tokens, egress lists and stub secrets; one egress policy for every
+  outbound call. See [Access control](operations/access-control.md).
+- **Journal and imports.** The request journal with trace ids and injected faults; imports from WireMock,
+  MockServer, OpenAPI, AsyncAPI, Postman, HAR, WSDL, GraphQL and Microcks. See [Verification](guide/verification.md)
+  and [Importing](guide/importing.md).
+- **Deployment.** A Helm chart and an operator with namespace-scoped RBAC and static, non-root images. See
+  [Helm chart](operations/helm.md) and [Operator](operations/operator.md).
 
 It contains no changes beyond 0.1.0-rc.1 except documentation (the Helm notes on reaching the admin port through the
-NetworkPolicy). Upgrading from 0.1.0-rc.1 needs no action. From an older version, read the
-[0.1.0-rc.1](#010-rc1) section and the [Helm upgrade notes](operations/helm.md#upgrade-notes).
+NetworkPolicy).
+
+### Upgrading
+
+Upgrading from 0.1.0-rc.1 needs no action. From an older version, read the [0.1.0-rc.1](#010-rc1) section and the
+[Helm upgrade notes](operations/helm.md#upgrade-notes).
 
 ## 0.1.0-rc.1
 

@@ -11,7 +11,7 @@ Status: stable (`0.1.0`).
 The control plane (admin API, web UI, OpenAPI description, metrics, health) listens on its own port and always
 requires a token.
 
-**Documentation: [docs/README.md](docs/README.md)**
+**Documentation: [docs/index.md](docs/index.md)**
 
 ## Highlights
 

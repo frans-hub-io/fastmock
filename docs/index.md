@@ -1,3 +1,8 @@
+---
+hide:
+  - navigation
+---
+
 <div class="fm-hero" markdown>
 
 <p class="fm-hero__eyebrow">FastMock by FransHub</p>
@@ -6,8 +11,8 @@
 
 FastMock is an API mock server for test environments: HTTP, HTTPS with mTLS, gRPC, GraphQL, SOAP, WebSocket,
 Server-Sent Events, Kafka and AsyncAPI, plus mail capture over SMTP and provider APIs, with durable signed
-callbacks, shared state for any number of replicas, security by default and full observability. Start with [Getting started](guide/getting-started.md), then pick the
-section for what you do.
+callbacks, shared state for any number of replicas, security by default and full observability. It runs as a single
+binary or container, as a Helm release, or through a Kubernetes operator.
 
 <div class="fm-hero__actions" markdown>
 [Get started :material-arrow-right:](guide/getting-started.md){ .md-button .md-button--primary }
@@ -17,7 +22,40 @@ section for what you do.
 
 </div>
 
-## Getting started
+## Why FastMock
+
+<div class="grid cards fm-cards" markdown>
+
+-   :material-lan-connect:{ .fm-card__icon } **Many protocols**
+
+    HTTP, HTTPS with mTLS, gRPC, GraphQL, SOAP, WebSocket and Server-Sent Events; Kafka, MQTT and AMQP publishing;
+    mail capture over SMTP and provider APIs.
+
+-   :material-swap-horizontal-bold:{ .fm-card__icon } **Compatible**
+
+    Imports WireMock mappings, MockServer expectations, OpenAPI, AsyncAPI, Postman, HAR, WSDL, GraphQL and Microcks
+    artifacts, so existing mocks move over.
+
+-   :material-webhook:{ .fm-card__icon } **Durable callbacks**
+
+    Signed webhooks after a response, with retries from a persistent outbox that survives restarts.
+
+-   :material-database-sync-outline:{ .fm-card__icon } **Shared state**
+
+    State lives in PostgreSQL and Valkey, so any number of replicas share stubs, scenarios, the journal and the
+    callback queue.
+
+-   :material-shield-lock-outline:{ .fm-card__icon } **Secure by default**
+
+    Tokens and roles, spaces for several teams, egress policy for every outbound call, static non-root images.
+
+-   :material-chart-timeline-variant:{ .fm-card__icon } **Observable**
+
+    A request journal with trace ids and injected faults, metrics, tracing and logs, and a web UI.
+
+</div>
+
+## Start here
 
 <div class="grid cards fm-cards" markdown>
 
@@ -34,6 +72,18 @@ section for what you do.
 -   :material-monitor-dashboard:{ .fm-card__icon } **[Web UI](guide/ui.md)**
 
     The admin UI at `/ui` and the Swagger UI for the admin API.
+
+-   :material-target:{ .fm-card__icon } **[Request matching](guide/request-matching.md)**
+
+    Every request condition: method, URL and path templates, query, headers, cookies, body matchers.
+
+-   :material-import:{ .fm-card__icon } **[Importing](guide/importing.md)**
+
+    OpenAPI, Postman, HAR and auto-detection; common import options.
+
+-   :material-check-decagram-outline:{ .fm-card__icon } **[Verification](guide/verification.md)**
+
+    Query the journal, verify counts and sequences, near misses.
 
 </div>
 
@@ -179,14 +229,6 @@ section for what you do.
     The `/mcp` endpoint: GitHub Copilot, Claude Code and Cursor create stubs, search the journal and verify calls
     with your token's permissions.
 
--   :material-application-brackets-outline:{ .fm-card__icon } **[Admin API reference](api/swagger/index.html)**
-
-    Interactive Swagger UI for the admin API.
-
--   :material-code-json:{ .fm-card__icon } **[OpenAPI description](api/openapi.json)**
-
-    Machine-readable description of the admin API (also served at `/openapi.json`).
-
 </div>
 
 ## Operating FastMock
@@ -240,6 +282,14 @@ section for what you do.
 ## Reference
 
 <div class="grid cards fm-cards" markdown>
+
+-   :material-application-brackets-outline:{ .fm-card__icon } **[Admin API reference](api/swagger/index.html)**
+
+    Interactive Swagger UI for the admin API.
+
+-   :material-code-json:{ .fm-card__icon } **[OpenAPI description](api/openapi.json)**
+
+    Machine-readable description of the admin API (also served at `/openapi.json`).
 
 -   :material-puzzle-outline:{ .fm-card__icon } **[Writing plugins](guide/plugins.md)**
 

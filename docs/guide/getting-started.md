@@ -501,4 +501,4 @@ rollout in Kubernetes), and you could run more FastMock replicas against the sam
   [Migrating from MockServer](migrating-from-mockserver.md), [Migrating from Microcks](migrating-from-microcks.md).
 - Test with Java: [Java client](java-client.md).
 - Run it in Kubernetes: [Helm chart](../operations/helm.md) or [Operator](../operations/operator.md).
-- Everything else: the [documentation index](../README.md).
+- Everything else: the [documentation index](../index.md).

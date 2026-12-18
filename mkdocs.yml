@@ -4,13 +4,12 @@ site_url: https://fastmock.franshub.io/
 repo_url: https://github.com/frans-hub-io/fastmock
 repo_name: frans-hub-io/fastmock
 edit_uri: edit/main/docs/
-copyright: FastMock is licensed under the Apache License 2.0
+copyright: FastMock by <a href="https://franshub.io/">FransHub</a> is licensed under the Apache License 2.0
 docs_dir: docs
 exclude_docs: |
   overrides/
 site_dir: site
 strict: true
-
 
 theme:
   name: material
@@ -47,6 +46,19 @@ theme:
 plugins:
   - search
 
+extra:
+  generator: false
+  social:
+    - icon: material/web
+      link: https://franshub.io/
+      name: FransHub
+    - icon: fontawesome/brands/github
+      link: https://github.com/frans-hub-io/fastmock
+      name: FastMock on GitHub
+    - icon: fontawesome/brands/docker
+      link: https://hub.docker.com/r/franshub/fastmock
+      name: franshub/fastmock on Docker Hub
+
 extra_css:
   - stylesheets/brand-tokens.css
   - stylesheets/fonts.css
@@ -80,7 +92,7 @@ validation:
     unrecognized_links: warn
 
 nav:
-  - Home: README.md
+  - Home: index.md
   - Getting started:
       - guide/getting-started.md
       - guide/concepts.md
@@ -119,7 +131,6 @@ nav:
       - guide/contract-testing.md
       - guide/admin-api.md
       - guide/mcp.md
-      - Admin API reference: /api/swagger/
   - Operations:
       - operations/configuration.md
       - operations/helm.md
@@ -130,6 +141,7 @@ nav:
       - operations/multi-cluster.md
       - operations/observability.md
       - operations/troubleshooting.md
-  - Extending:
+  - Reference:
       - guide/plugins.md
+      - Admin API reference (Swagger UI): /api/swagger/
   - Release notes: release-notes.md
