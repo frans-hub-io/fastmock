@@ -20,16 +20,24 @@ struct Cli {
 
 #[derive(Subcommand)]
 enum Command {
+    /// Start the server (the default when no command is given)
     Serve,
+    /// Apply the PostgreSQL migrations and exit
     Migrate,
+    /// Print the SHA-256 hash of an admin token for FASTMOCK_ADMIN_TOKENS
     HashToken {
+        /// Generate a new random token and print it together with its hash
         #[arg(long)]
         generate: bool,
+        /// The token to hash; read from standard input when omitted
         token: Option<String>,
     },
+    /// Check a JSON file with one stub, an array of stubs or {"stubs": [...]} without starting the server
     Validate {
+        /// Path of the JSON file
         file: std::path::PathBuf,
     },
+    /// List the compiled-in plugins
     Plugins,
 }
 
@@ -149,7 +157,24 @@ mod tests {
 
     use fastmock_store::AppliedMigration;
 
-    use super::migrate_summary;
+    use clap::CommandFactory;
+
+    use super::{Cli, migrate_summary};
+
+    #[test]
+    fn every_command_has_a_description() {
+        let cli = Cli::command();
+        cli.clone().debug_assert();
+        let commands: Vec<_> = cli.get_subcommands().collect();
+        assert_eq!(commands.len(), 5);
+        for c in commands {
+            assert!(
+                c.get_about().is_some(),
+                "{} has no description",
+                c.get_name()
+            );
+        }
+    }
 
     fn applied(version: i64, ms: u64) -> AppliedMigration {
         AppliedMigration {
