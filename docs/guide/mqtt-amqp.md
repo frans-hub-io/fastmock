@@ -32,7 +32,7 @@ credentials in the URL.
 | `FASTMOCK_MQTT_KEEP_ALIVE` | `30s` | MQTT keep-alive (at least 5 s). |
 | `FASTMOCK_MQTT_ALLOWED_TOPICS` | none (any) | Topics stubs and async mocks may publish to: exact names or prefixes ending in `*` (`devices/*`). |
 | `FASTMOCK_AMQP_URL` | none | `amqp://host:5672/vhost` or `amqps://host:5671/vhost`. The virtual host is the URL-encoded path (`/%2f` or no path for `/`, `/orders` for `orders`). |
-| `FASTMOCK_AMQP_USERNAME`, `FASTMOCK_AMQP_PASSWORD` | none (`guest`) | Credentials for SASL `PLAIN`. Set both or neither. |
+| `FASTMOCK_AMQP_USERNAME`, `FASTMOCK_AMQP_PASSWORD` | none (`guest`) | Credentials for SASL `PLAIN`. Set both or neither. RabbitMQ accepts its default `guest` user only from localhost, so FastMock in another container or pod needs a user of its own. |
 | `FASTMOCK_AMQP_SASL_MECHANISM` | `PLAIN` | `PLAIN` or `EXTERNAL` (the broker takes the identity from the client certificate; needs `amqps://` and a client certificate, no password). |
 | `FASTMOCK_AMQP_TLS_CA_FILE`, `_TLS_CERT_FILE`, `_TLS_KEY_FILE` | none | Only with `amqps://`. |
 | `FASTMOCK_AMQP_ALLOWED_EXCHANGES` | none (any) | Exchanges stubs and async mocks may publish to: names or `prefix*`. The default exchange routes to the queue named by the routing key, so it is allowed through `amq.default/<queue>` entries (`amq.default/orders.*`); `amq.default` alone allows no queue. |
@@ -152,7 +152,7 @@ capture sources cannot subscribe to `$share/...`, because a member of the group 
 application under test.
 
 Example with Mosquitto (`mosquitto_sub -V mqttv5 -t 'orders/#' -F '%t %p %P'` shows the topic, payload and user
-properties):
+properties; the keys of a JSON payload keep the order of `jsonValue` in the stub):
 
 ```sh
 curl -s -X POST localhost:8080/orders/A-1/ship -H 'content-type: application/json' \
@@ -160,7 +160,7 @@ curl -s -X POST localhost:8080/orders/A-1/ship -H 'content-type: application/jso
 ```
 
 ```text
-orders/A-1/status {"at":"2026-11-22T02:09:16.401Z","orderId":"A-1","status":"SHIPPED"} event-type:OrderShipped
+orders/A-1/status {"orderId":"A-1","status":"SHIPPED","at":"2026-11-22T02:09:16.401Z"} event-type:OrderShipped
 ```
 
 ## AMQP messages

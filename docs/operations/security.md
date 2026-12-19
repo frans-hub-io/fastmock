@@ -464,6 +464,57 @@ FastMock sends no telemetry anywhere unless you configure an OTLP endpoint.
   operator with `server.allowedImagePrefixes`.
 - Pin the image by digest in production values.
 
+### Verifying published images and charts
+
+Every release image (`franshub/fastmock`, `franshub/fastmock-operator`) carries:
+
+- a keyless [cosign](https://docs.sigstore.dev/cosign/) signature from the release workflow, on the multi-arch
+  index and on each platform image, stored as an OCI referrer in the Sigstore bundle format (cosign 3 reads it;
+  cosign 2 reports `no signatures found`);
+- a GitHub build provenance attestation (SLSA v1) on the multi-arch index, signed the same way;
+- per platform, the SBOM (SPDX) and the SLSA provenance that BuildKit generated during the build;
+- inside the binaries, their dependency list (`cargo auditable`), which image scanners read.
+
+From 0.1.1 the Helm charts in `oci://ghcr.io/frans-hub-io/charts` are signed and attested the same way.
+
+Check the signature and the provenance of an image (replace the version and, for the operator, the image name):
+
+```sh
+VERSION=0.1.1
+IDENTITY="https://github.com/frans-hub-io/fastmock/.github/workflows/release.yml@refs/tags/v${VERSION}"
+ISSUER=https://token.actions.githubusercontent.com
+
+cosign verify --certificate-identity "$IDENTITY" --certificate-oidc-issuer "$ISSUER" \
+  docker.io/franshub/fastmock:${VERSION}
+cosign verify-attestation --type slsaprovenance1 --certificate-identity "$IDENTITY" \
+  --certificate-oidc-issuer "$ISSUER" docker.io/franshub/fastmock:${VERSION} > /dev/null
+```
+
+For 0.1.0 the first command prints (followed by the verified claims as JSON):
+
+```text
+Verification for index.docker.io/franshub/fastmock:0.1.0 --
+The following checks were performed on each of these signatures:
+  - The cosign claims were validated
+  - Existence of the claims in the transparency log was verified offline
+  - The code-signing certificate was verified using trusted certificate authority certificates
+```
+
+With the GitHub CLI (signed in), `gh attestation verify oci://docker.io/franshub/fastmock:${VERSION} --repo
+frans-hub-io/fastmock` checks the same provenance. A chart is verified like an image, for example
+`cosign verify --certificate-identity "$IDENTITY" --certificate-oidc-issuer "$ISSUER"
+ghcr.io/frans-hub-io/charts/fastmock:0.4.1`.
+
+Read the BuildKit SBOM and provenance of one platform, and the digest to pin:
+
+```sh
+docker buildx imagetools inspect docker.io/franshub/fastmock:${VERSION} \
+  --format '{{ json (index .SBOM "linux/amd64").SPDX }}' > fastmock-${VERSION}-amd64.spdx.json
+docker buildx imagetools inspect docker.io/franshub/fastmock:${VERSION} \
+  --format '{{ json (index .Provenance "linux/amd64").SLSA }}' > fastmock-${VERSION}-amd64.provenance.json
+docker buildx imagetools inspect docker.io/franshub/fastmock:${VERSION} --format '{{ .Manifest.Digest }}'
+```
+
 ## Hardening checklist
 
 - [ ] One token per client, minimal role, stored in a secret manager; rotation documented.

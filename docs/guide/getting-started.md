@@ -404,7 +404,7 @@ any number of replicas share stubs, scenarios, the journal and the callback queu
     ```
 
     ```text
-    fastmock-1  | 2026-11-19T06:40:41.867428Z  INFO fastmock_store: applying database migrations target_version=10
+    fastmock-1  | 2026-11-19T06:40:41.867428Z  INFO fastmock_store: applying database migrations target_version=21
     fastmock-1  | 2026-11-19T06:40:41.871102Z  INFO fastmock_store::postgres: applied database migration version=1 name=init duration_ms=3
     fastmock-1  | ...
     fastmock-1  | 2026-11-19T06:40:41.887368Z  INFO fastmock_store: storage ready

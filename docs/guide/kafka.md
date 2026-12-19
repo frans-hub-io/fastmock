@@ -19,8 +19,9 @@ reads what your application publishes to Kafka.
 | `FASTMOCK_KAFKA_CONTRACT_TOPICS` | Topics that AsyncAPI [contract tests](contract-testing.md#what-an-asyncapi-run-does) may read; empty (the default) disables reading. |
 | `FASTMOCK_KAFKA_SECURITY_PROTOCOL` and the `FASTMOCK_KAFKA_SASL_*`, `FASTMOCK_KAFKA_TLS_*` variables | TLS and SASL, see [Secure connections](#secure-connections). |
 
-The producer connects on first use and caches the partition count of each topic. Topics must exist; FastMock
-does not create them. In Helm these are the `kafka.*` values ([Helm](../operations/helm.md#values)).
+The producer connects on first use and caches the partition count of each topic. Topics must exist unless
+`FASTMOCK_KAFKA_CREATE_TOPICS` is `true`; by default a message to a missing topic fails and FastMock creates
+nothing. In Helm these are the `kafka.*` values ([Helm](../operations/helm.md#values)).
 
 ## Secure connections
 
@@ -123,7 +124,8 @@ fail when publishing fails. The outcome is logged and counted in `fastmock_messa
 gRPC stubs are published the same way. Unlike [callbacks](callbacks.md), messages are not stored in an outbox and
 are not retried: when the broker is unreachable the message is lost and counted as `failed`.
 
-Example run (real output of `kafka-console-consumer.sh --property print.key=true --property print.headers=true`):
+Example run (output of `kafka-console-consumer.sh --property print.key=true --property print.headers=true`; the
+keys of a JSON value keep the order of `jsonValue` in the stub):
 
 ```sh
 curl -s -X POST localhost:8080/orders/A-1/ship -H 'content-type: application/json' -d '{"carrier":"DHL"}'
@@ -134,7 +136,7 @@ curl -s -X POST localhost:8080/orders/A-1/ship -H 'content-type: application/jso
 ```
 
 ```text
-event-type:OrderShipped	A-1	{"at":"2026-11-19T05:52:09.394Z","carrier":"DHL","orderId":"A-1"}
+event-type:OrderShipped	A-1	{"orderId":"A-1","carrier":"DHL","at":"2026-11-19T05:52:09.394Z"}
 ```
 
 ## Avro

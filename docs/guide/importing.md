@@ -16,7 +16,9 @@ AsyncAPI), tags them, and can preview the result without saving anything.
 - [Metrics and audit](#metrics-and-audit)
 
 The examples use `FASTMOCK_TOKEN` for an editor token, the admin API on `localhost:9090` and the data plane on
-`localhost:8080`.
+`localhost:8080`. The OpenAPI examples import [`petstore.yaml`](../examples/petstore.yaml), a small OpenAPI 3.0
+document with three operations; download it with
+`curl -O https://fastmock.franshub.io/examples/petstore.yaml`.
 
 ## Formats and endpoints
 
@@ -108,12 +110,49 @@ curl -s -X POST http://localhost:9090/__admin/import/openapi \
 | `spec` | required | the document as a JSON object, or JSON/YAML text |
 | `tag` | required | tag of the generated stubs |
 | `pathPrefix` | `""` | prefix added to every path |
-| `validateRequests` | `true` | requests that violate the operation's parameters or body schema get a `400` with the violations |
+| `validateRequests` | `true` | add the request checks described below, and a `400` answer for requests that fail them |
 | `replace`, `dryRun` | `true`, `false` | see above |
 
 Each operation becomes stubs answering its documented examples (or examples generated from the schemas);
 `$ref`s are resolved within the document. How examples are selected and dispatched is described in
 [Microcks artifacts](microcks-artifacts.md).
+
+With `validateRequests`, the stubs of an operation match only requests that pass these checks:
+
+| Part of the request | Checked |
+|---|---|
+| path parameters | type (`integer`, `number`, `boolean`), `enum` and `pattern` |
+| required query parameters | present, and type, `enum` and `pattern` as for path parameters |
+| required headers | present |
+| JSON request body | against the operation's request body schema (JSON Schema, including `minimum`, `maximum`, lengths and `required`) |
+
+Optional query parameters, and the `minimum`, `maximum` and length limits of parameters, are not checked: with
+the example document, `GET /v1/pets?limit=500` and `GET /v1/pets?limit=abc` are answered like `GET /v1/pets`. A
+request that fails a check reaches a fallback stub named `<operation> (contract violation)`, which answers `400`
+with a fixed body that names the operation but not the failed check:
+
+```sh
+curl -s localhost:8080/v1/pets/abc
+curl -s -X POST localhost:8080/v1/pets -H 'content-type: application/json' -d '{"tag": "dog"}'
+```
+
+```text
+{"error":"request does not match the OpenAPI contract","operation":"getPet"}
+{"error":"request does not match the OpenAPI contract","operation":"createPet"}
+```
+
+To see which check failed, ask for the [near misses](verification.md#single-requests-unmatched-requests-near-misses)
+of the request: next to the fallback stub, the operation's stub is listed with the conditions that did not match.
+
+```sh
+curl -s -X POST localhost:9090/__admin/requests/near-misses \
+  -H "Authorization: Bearer $FASTMOCK_TOKEN" -H 'content-type: application/json' \
+  -d '{"method": "GET", "path": "/v1/pets/abc"}'
+```
+
+```json
+{"nearMisses":[{"stubId":"01a28d54-70c5-73b3-b0de-ca7619e90d5f","name":"getPet (contract violation)","score":1.0,"mismatches":[]},{"stubId":"01a28d54-70c5-73b3-b0de-ca75bda6118c","name":"getPet","score":0.75,"mismatches":["path parameter `petId` does not match"]},...]}
+```
 
 ## Postman collections
 

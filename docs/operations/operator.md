@@ -336,7 +336,7 @@ kubectl -n team-payments label configmap billing-openapi fastmock.franshub.io/al
 | `stubs` | `[]` | Stub objects exactly as in the admin API ([Concepts: stubs](../guide/concepts.md#stubs)). |
 | `openapi.inline` or `openapi.configMapRef` | none | OpenAPI 3 document (JSON or YAML) inline or from a ConfigMap key; the ConfigMap must carry the label `fastmock.franshub.io/allow-mount: "true"`. |
 | `openapi.pathPrefix` | `""` | Prefix added to every generated path. |
-| `openapi.validateRequests` | `true` | Generated stubs reject requests that violate the document. |
+| `openapi.validateRequests` | `true` | Generated stubs answer `400` to requests that fail the [request checks](../guide/importing.md#openapi-3) of the import. |
 | `wiremock.inline` or `wiremock.configMapRef` | none | WireMock mappings, JSON or YAML, inline or from a ConfigMap key (labelled like the OpenAPI ConfigMap). |
 | `space` | none | [Space](access-control.md#spaces) of the server that the stubs go to; the server's [access file](#access-file) must define it. With the operator policy `spaceFromNamespace` the space is always the namespace of the `MockApi`. |
 
