@@ -35,9 +35,7 @@ services:
     restart: unless-stopped
 
   fastmock:
-    image: fastmock:0.1.0
-    build:
-      context: ../..
+    image: docker.io/franshub/fastmock:0.1.1
     command: ["serve"]
     depends_on:
       postgres:

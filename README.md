@@ -11,7 +11,7 @@ Status: stable (`0.1.0`).
 The control plane (admin API, web UI, OpenAPI description, metrics, health) listens on its own port and always
 requires a token.
 
-**Documentation: [docs/index.md](docs/index.md)**
+**Documentation: <https://fastmock.franshub.io/>** (sources in [docs/](docs/index.md))
 
 ## Highlights
 
@@ -37,12 +37,12 @@ FastMock covers the features that test suites typically use in WireMock, MockSer
 ## Quick start
 
 ```sh
-docker build -t fastmock:0.1.0 .
-docker run --rm fastmock:0.1.0 hash-token --generate      # prints a token and its SHA-256
+docker pull franshub/fastmock:0.1.0
+docker run --rm franshub/fastmock:0.1.0 hash-token --generate      # prints a token and its SHA-256
 export FASTMOCK_TOKEN=<token>
 
 docker run --rm -p 127.0.0.1:8080:8080 -p 127.0.0.1:9090:9090 \
-  -e FASTMOCK_STORAGE=memory -e FASTMOCK_ADMIN_TOKENS="me:admin:<sha256>" fastmock:0.1.0
+  -e FASTMOCK_STORAGE=memory -e FASTMOCK_ADMIN_TOKENS="me:admin:<sha256>" franshub/fastmock:0.1.0
 
 curl -s -X POST localhost:9090/__admin/stubs -H "Authorization: Bearer $FASTMOCK_TOKEN" \
   -H 'content-type: application/json' -d '{
@@ -53,7 +53,8 @@ curl -s localhost:8080/hello/world        # {"hello":"world"}
 ```
 
 Mocks are served on port 8080; the admin API, the UI (`/ui`), the Swagger UI (`/ui/api`), the OpenAPI document
-(`/openapi.json`), the [MCP endpoint](docs/guide/mcp.md) (`/mcp`), `/metrics`, `/healthz` and `/readyz` on port 9090. Without Docker:
+(`/openapi.json`), the [MCP endpoint](docs/guide/mcp.md) (`/mcp`), `/metrics`, `/healthz` and `/readyz` on port 9090. To build
+the image yourself, run `docker build -t fastmock:dev .` in a checkout; without Docker,
 `cargo build --release -p fastmock-server` builds `target/release/fastmock`.
 
 For shared environments run PostgreSQL 18 and Valkey 9 and set `FASTMOCK_STORAGE=postgres`,
@@ -120,7 +121,8 @@ See the [Java client guide](docs/guide/java-client.md) for every method, JUnit 5
 ## Kubernetes
 
 ```sh
-helm upgrade --install fastmock deploy/helm/fastmock -n mocks \
+helm upgrade --install fastmock oci://ghcr.io/frans-hub-io/charts/fastmock --version 0.4.1 -n mocks \
+  --set image.repository=franshub/fastmock \
   --set admin.tokensSecret.name=fastmock-admin-tokens \
   --set storage.database.existingSecret=fastmock-storage \
   --set storage.valkey.existingSecret=fastmock-storage
@@ -176,7 +178,7 @@ Workspace: `fastmock-core` (model, matching, templates, engine, importers), `fas
 Valkey), `fastmock-kafka`, `fastmock-server` (binary `fastmock`),
 `fastmock-operator`.
 
-Security issues: see [SECURITY.md](SECURITY.md).
+Security issues: see [SECURITY.md](SECURITY.md). Contact: [info@franshub.io](mailto:info@franshub.io).
 
 ## License
 

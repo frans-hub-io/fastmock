@@ -96,21 +96,18 @@ Memory mode keeps everything in the process: ideal for a laptop or a CI job.
 
 === "Helm"
 
-    From a checkout of the repository, fetch the chart dependencies, put the token hash and the callback key into
-    Secrets and install one replica in memory mode with the published image:
+    Put the token hash and the callback key into Secrets and install one replica in memory mode from the
+    published chart and image (to install from the source instead, see
+    [Helm chart](../operations/helm.md)):
 
     ```sh
-    helm repo add cnpg https://cloudnative-pg.github.io/charts
-    helm repo add valkey https://valkey.io/valkey-helm/
-    helm dependency build deploy/helm/fastmock
-
     kubectl create namespace mocks
     kubectl -n mocks create secret generic fastmock-admin-tokens \
       --from-literal=tokens="me:admin:$FASTMOCK_TOKEN_HASH"
     kubectl -n mocks create secret generic fastmock-secrets \
       --from-literal=delivery-hook=change-me-to-a-long-random-key
 
-    helm upgrade --install fastmock deploy/helm/fastmock -n mocks \
+    helm upgrade --install fastmock oci://ghcr.io/frans-hub-io/charts/fastmock --version 0.4.1 -n mocks \
       --set image.repository=franshub/fastmock --set image.tag=0.1.0 \
       --set admin.tokensSecret.name=fastmock-admin-tokens \
       --set secrets.existingSecret=fastmock-secrets --set 'secrets.stubSecrets={delivery-hook}' \
@@ -133,7 +130,8 @@ Memory mode keeps everything in the process: ideal for a laptop or a CI job.
     pull from:
 
     ```sh
-    helm upgrade --install fastmock-operator deploy/helm/fastmock-operator -n fastmock-system --create-namespace \
+    helm upgrade --install fastmock-operator oci://ghcr.io/frans-hub-io/charts/fastmock-operator --version 0.3.1 \
+      -n fastmock-system --create-namespace \
       --set image.repository=franshub/fastmock-operator --set image.tag=0.1.0 \
       --set server.image.repository=franshub/fastmock --set server.image.tag=0.1.0
     ```
@@ -388,11 +386,12 @@ any number of replicas share stubs, scenarios, the journal and the callback queu
 
 === "Docker Compose"
 
-    [`docs/examples/docker-compose.yaml`](../examples/docker-compose.yaml) starts all three. Create a `.env` file
-    next to it:
+    [`docker-compose.yaml`](../examples/docker-compose.yaml) starts all three with the published image. Download it
+    into an empty directory and create a `.env` file next to it:
 
     ```sh
-    cd docs/examples
+    mkdir fastmock-compose && cd fastmock-compose
+    curl -fsSLO https://fastmock.franshub.io/examples/docker-compose.yaml
     cat > .env <<EOF
     POSTGRES_PASSWORD=$(openssl rand -hex 24)
     VALKEY_PASSWORD=$(openssl rand -hex 24)
@@ -425,7 +424,7 @@ any number of replicas share stubs, scenarios, the journal and the callback queu
       --from-literal=postgres-password="$(openssl rand -hex 24)" --from-literal=password="$(openssl rand -hex 24)"
     kubectl -n mocks create secret generic fastmock-valkey --from-literal=password="$(openssl rand -hex 24)"
 
-    helm upgrade --install fastmock deploy/helm/fastmock -n mocks \
+    helm upgrade --install fastmock oci://ghcr.io/frans-hub-io/charts/fastmock --version 0.4.1 -n mocks \
       --set image.repository=franshub/fastmock --set image.tag=0.1.0 \
       --set admin.tokensSecret.name=fastmock-admin-tokens \
       --set secrets.existingSecret=fastmock-secrets --set 'secrets.stubSecrets={delivery-hook}' \

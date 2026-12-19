@@ -21,8 +21,13 @@ over images, secrets and security settings through operator policies.
 
 ## Install
 
+The chart is published as an OCI artifact; each FastMock release lists its chart versions in the
+[release notes](../release-notes.md). To install from the source instead, clone the release tag
+(`git clone --branch v0.1.1 --depth 1 https://github.com/frans-hub-io/fastmock`) and use
+`fastmock/deploy/helm/fastmock-operator` in place of the OCI reference.
+
 ```sh
-helm upgrade --install fastmock-operator deploy/helm/fastmock-operator -n fastmock-system --create-namespace \
+helm upgrade --install fastmock-operator oci://ghcr.io/frans-hub-io/charts/fastmock-operator --version 0.3.1 -n fastmock-system --create-namespace \
   --set image.repository=registry.example.com/platform/fastmock-operator --set image.tag=0.1.0 \
   --set server.image.repository=registry.example.com/platform/fastmock --set server.image.tag=0.1.0
 ```
@@ -544,8 +549,9 @@ Helm installs CRDs only on the first install and never upgrades them. After upgr
 yourself:
 
 ```sh
-helm upgrade fastmock-operator deploy/helm/fastmock-operator -n fastmock-system -f values.yaml
-kubectl apply --server-side -f deploy/helm/fastmock-operator/crds/fastmock.franshub.io.yaml
+helm upgrade fastmock-operator oci://ghcr.io/frans-hub-io/charts/fastmock-operator --version 0.3.1 -n fastmock-system -f values.yaml
+helm pull oci://ghcr.io/frans-hub-io/charts/fastmock-operator --version 0.3.1 --untar --untardir operator-chart
+kubectl apply --server-side -f operator-chart/fastmock-operator/crds/fastmock.franshub.io.yaml
 ```
 
 The CRD file is generated from the operator code (`fastmock-operator crd`), so it always matches the operator
