@@ -605,10 +605,18 @@
             },
             "version": {
               "description": "MQTT protocol version.",
-              "enum": [
-                "5",
-                "3.1.1",
-                5
+              "anyOf": [
+                {
+                  "type": "string",
+                  "enum": [
+                    "5",
+                    "3.1.1"
+                  ]
+                },
+                {
+                  "type": "integer",
+                  "const": 5
+                }
               ]
             },
             "clientIdPrefix": {
