@@ -247,7 +247,7 @@ Secret of `secretsSecret`.
 | `storage.database` | none | `{name, key}` of a Secret holding the PostgreSQL URL (`key` defaults to `url`). Required for `postgres`. |
 | `storage.valkey` | none | `{name, key}` of a Secret holding the Valkey URL (`key` defaults to `url`). Required for `postgres`. |
 | `storage.valkeyPrefix` | `fastmock:<name>:` | Valkey key prefix, so several servers can share one Valkey. |
-| `adminTokensSecret` | none | `{name, key}` of a Secret with your `name:role:sha256hex` token lines. `key` defaults to `tokens`. |
+| `adminTokensSecret` | none | `{name, key}` of a Secret with your `name:role:sha256hex` token lines. `key` defaults to `tokens`. Do not name it `<name>-admin-tokens`: the operator writes that Secret (see below). |
 | `secretsSecret` | none | Secret mounted at `/etc/fastmock/secrets` (HMAC keys, plugin secrets). |
 | `access.configMapRef` | none | `{name, key}` of a ConfigMap holding the [access file](#access-file); `key` defaults to `access.yaml`. |
 | `oidc` | none | [OIDC sign-in](#oidc-sign-in) for the UI and bearer JWTs for the admin API. |

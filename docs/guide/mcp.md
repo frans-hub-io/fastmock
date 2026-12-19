@@ -30,8 +30,11 @@ change stubs), ideally a [managed token](../operations/access-control.md#managed
 ```sh
 curl -s -X POST https://fastmock-admin.example.com/__admin/tokens \
   -H "Authorization: Bearer $FASTMOCK_ADMIN_TOKEN" -H 'content-type: application/json' \
-  -d '{"name": "copilot-alice", "role": "editor", "expiresInDays": 30}'
+  -d '{"name": "copilot-alice", "role": "editor", "global": true, "expiresInDays": 30}'
 ```
+
+A managed token needs a scope: `"global": true`, or `"spaces": ["payments"]` to limit the agent to the mocks of
+those [spaces](../operations/access-control.md#spaces).
 
 ### VS Code and GitHub Copilot
 

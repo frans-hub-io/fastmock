@@ -137,15 +137,16 @@ Memory mode keeps everything in the process: ideal for a laptop or a CI job.
     ```
 
     Put the token hash and the callback key into Secrets, label them so that the operator may mount them, and
-    create a `FastMock` (without a `storage` block it runs in memory mode with one replica):
+    create a `FastMock` (without a `storage` block it runs in memory mode with one replica). Do not name your
+    token Secret `<name>-admin-tokens` (here `fastmock-admin-tokens`): the operator writes that Secret itself.
 
     ```sh
     kubectl create namespace mocks
-    kubectl -n mocks create secret generic fastmock-admin-tokens \
+    kubectl -n mocks create secret generic fastmock-tokens \
       --from-literal=tokens="me:admin:$FASTMOCK_TOKEN_HASH"
     kubectl -n mocks create secret generic fastmock-secrets \
       --from-literal=delivery-hook=change-me-to-a-long-random-key
-    kubectl -n mocks label secret fastmock-admin-tokens fastmock-secrets \
+    kubectl -n mocks label secret fastmock-tokens fastmock-secrets \
       fastmock.franshub.io/allow-mount=true
 
     kubectl apply -f - <<'EOF'
@@ -155,7 +156,7 @@ Memory mode keeps everything in the process: ideal for a laptop or a CI job.
       name: fastmock
       namespace: mocks
     spec:
-      adminTokensSecret: {name: fastmock-admin-tokens}
+      adminTokensSecret: {name: fastmock-tokens}
       secretsSecret: fastmock-secrets
       env:
         FASTMOCK_STUB_SECRETS: delivery-hook
@@ -462,7 +463,7 @@ any number of replicas share stubs, scenarios, the journal and the callback queu
         mode: postgres
         database: {name: fastmock-storage, key: database-url}
         valkey: {name: fastmock-storage, key: valkey-url}
-      adminTokensSecret: {name: fastmock-admin-tokens}
+      adminTokensSecret: {name: fastmock-tokens}
       secretsSecret: fastmock-secrets
       env:
         FASTMOCK_STUB_SECRETS: delivery-hook
