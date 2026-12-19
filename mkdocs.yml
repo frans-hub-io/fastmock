@@ -131,6 +131,9 @@ nav:
       - guide/contract-testing.md
       - guide/admin-api.md
       - guide/mcp.md
+  - Reference:
+      - guide/plugins.md
+      - Admin API reference (Swagger UI): /api/swagger/
   - Operations:
       - operations/configuration.md
       - operations/helm.md
@@ -141,7 +144,4 @@ nav:
       - operations/multi-cluster.md
       - operations/observability.md
       - operations/troubleshooting.md
-  - Reference:
-      - guide/plugins.md
-      - Admin API reference (Swagger UI): /api/swagger/
   - Release notes: release-notes.md

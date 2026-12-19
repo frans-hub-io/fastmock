@@ -10,9 +10,9 @@ hide:
 # FastMock documentation
 
 FastMock is an API mock server for test environments: HTTP, HTTPS with mTLS, gRPC, GraphQL, SOAP, WebSocket,
-Server-Sent Events, Kafka and AsyncAPI, plus mail capture over SMTP and provider APIs, with durable signed
-callbacks, shared state for any number of replicas, security by default and full observability. It runs as a single
-binary or container, as a Helm release, or through a Kubernetes operator.
+Server-Sent Events, Kafka, MQTT, AMQP and AsyncAPI, mock MCP servers, plus mail capture over SMTP and provider APIs,
+with durable signed callbacks, shared state for any number of replicas, security by default and full observability.
+It runs as a single binary or container, as a Helm release, or through a Kubernetes operator.
 
 <div class="fm-hero__actions" markdown>
 [Get started :material-arrow-right:](guide/getting-started.md){ .md-button .md-button--primary }
@@ -231,6 +231,28 @@ binary or container, as a Helm release, or through a Kubernetes operator.
 
 </div>
 
+## Reference
+
+<div class="grid cards fm-cards" markdown>
+
+-   :material-application-brackets-outline:{ .fm-card__icon } **[Admin API reference](api/swagger/index.html)**
+
+    Interactive Swagger UI for the admin API.
+
+-   :material-code-json:{ .fm-card__icon } **[OpenAPI description](api/openapi.json)**
+
+    Machine-readable description of the admin API (also served at `/openapi.json`).
+
+-   :material-puzzle-outline:{ .fm-card__icon } **[Writing plugins](guide/plugins.md)**
+
+    Implement a provider in Rust and build a binary that includes it.
+
+-   :material-shield-bug-outline:{ .fm-card__icon } **[Security policy](https://github.com/frans-hub-io/fastmock/blob/main/SECURITY.md)**
+
+    How to report a vulnerability.
+
+</div>
+
 ## Operating FastMock
 
 <div class="grid cards fm-cards" markdown>
@@ -279,28 +301,6 @@ binary or container, as a Helm release, or through a Kubernetes operator.
 
 </div>
 
-## Reference
-
-<div class="grid cards fm-cards" markdown>
-
--   :material-application-brackets-outline:{ .fm-card__icon } **[Admin API reference](api/swagger/index.html)**
-
-    Interactive Swagger UI for the admin API.
-
--   :material-code-json:{ .fm-card__icon } **[OpenAPI description](api/openapi.json)**
-
-    Machine-readable description of the admin API (also served at `/openapi.json`).
-
--   :material-puzzle-outline:{ .fm-card__icon } **[Writing plugins](guide/plugins.md)**
-
-    Implement a provider in Rust and build a binary that includes it.
-
--   :material-shield-bug-outline:{ .fm-card__icon } **[Security policy](https://github.com/frans-hub-io/fastmock/blob/main/SECURITY.md)**
-
-    How to report a vulnerability.
-
-</div>
-
 ## Conventions in these pages
 
 - The data plane is `http://localhost:8080` and the admin API `http://localhost:9090`; in Kubernetes they are the
@@ -309,3 +309,4 @@ binary or container, as a Helm release, or through a Kubernetes operator.
   `editor` role, a few need `admin`.
 - Example host names use `example.com`, example addresses `198.51.100.0/24` and `203.0.113.0/24`.
 - Outputs shown on these pages come from real runs of FastMock 0.1.0, shortened where marked.
+- Contact: [info@franshub.io](mailto:info@franshub.io).
