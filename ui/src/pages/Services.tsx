@@ -12,7 +12,7 @@ import { DataTable, DetailList, KindBadge, MethodBadge, PageHeader, PathText, Se
 import { ImportModal } from '../components/ImportModal';
 import { EmptyState, ErrorState, FeatureGate, LoadingState } from '../components/States';
 import { docsUrl } from '../lib/docs';
-import { pretty } from '../lib/format';
+import { countOf, pretty } from '../lib/format';
 import { methodMix } from '../lib/screens';
 
 const KINDS = [
@@ -43,7 +43,7 @@ function ServiceDetail({ id }: { id: string }) {
   const del = useApiMutation<void, { deletedStubs: number }>({
     fn: () => unwrap(client.DELETE('/__admin/services/{id}', { params: { path: { id } } })),
     invalidate: [['services'], ['stubs'], ['info']],
-    success: (d) => `Service deleted with ${d.deletedStubs} stubs`,
+    success: (d) => `Service deleted with ${countOf(d.deletedStubs, 'stub')}`,
     onSuccess: () => void navigate('/services'),
   });
   if (q.isLoading) return <LoadingState />;

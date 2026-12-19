@@ -42,6 +42,7 @@ import { ImportModal } from '../components/ImportModal';
 import { EmptyState, ErrorState, LoadingState } from '../components/States';
 import { downloadText, timestampedName } from '../lib/download';
 import { docsUrl } from '../lib/docs';
+import { countOf } from '../lib/format';
 import { pathKindOf } from '../lib/path';
 import { duplicateStub, stripServerFields, stubPath, stubTitle, urlKind } from '../lib/stubs';
 import { hitsByStub } from '../lib/traffic';
@@ -126,7 +127,7 @@ export default function Stubs() {
   const deleteTag = useApiMutation<string, { deleted: number }>({
     fn: (t) => unwrap(client.DELETE('/__admin/stubs', { params: { query: { tag: t, ...spaceQ } } })),
     invalidate: [['stubs'], ['info']],
-    success: (d, t) => `Deleted ${d.deleted} stubs tagged ${t}`,
+    success: (d, t) => `Deleted ${countOf(d.deleted, 'stub')} tagged ${t}`,
   });
 
   const exportStubs = async () => {

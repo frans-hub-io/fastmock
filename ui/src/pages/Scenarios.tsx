@@ -10,6 +10,7 @@ import { DataTable, DensityToggle, PageHeader, SectionCard } from '../components
 import { SpaceBadge, SpaceField } from '../components/spaces';
 import { EmptyState, ErrorState, LoadingState } from '../components/States';
 import { docsUrl } from '../lib/docs';
+import { countOf } from '../lib/format';
 import { useDensity } from '../lib/ui';
 
 const STARTED = 'Started';
@@ -80,7 +81,7 @@ export default function Scenarios() {
   const resetAll = useApiMutation<void, { reset: number }>({
     fn: () => unwrap(client.DELETE('/__admin/scenarios', { params: { query: spaceQ } })),
     invalidate: [['scenarios']],
-    success: (d) => `Reset ${d.reset} scenarios`,
+    success: (d) => `Reset ${countOf(d.reset, 'scenario')}`,
   });
   const setOne = useApiMutation<{ name: string; state: string }>({
     fn: ({ name, state }) => unwrap(client.PUT('/__admin/scenarios/{name}', { params: { path: { name }, query: newSpace ? { space: newSpace } : {} }, body: { state } })),

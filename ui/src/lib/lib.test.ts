@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest';
 import type { JournalEntry, Stub } from '../api/types';
 import { parseHeaderLines, shellQuote, toCurl } from './curl';
 import { diffLines, jsonDiff } from './diff';
-import { formatDuration, formatRelative, prettyBody } from './format';
+import { countOf, formatDuration, formatRelative, plural, prettyBody } from './format';
 import { mapToRows, matcherToRow, rowsToMap } from './matchers';
 import { detectImportKind, duplicateStub, sampleRequest, setUrl, stubFromJournal, stubTitle, urlKind } from './stubs';
 
@@ -143,6 +143,14 @@ describe('format', () => {
     expect(prettyBody('{"a":1}')).toBe('{\n  "a": 1\n}');
     expect(prettyBody('<a><b>1</b></a>', 'application/xml')).toBe('<a>\n  <b>1</b>\n</a>');
     expect(prettyBody('plain text')).toBe('plain text');
+  });
+
+  it('uses the singular for exactly one', () => {
+    expect(countOf(1, 'request')).toBe('1 request');
+    expect(countOf(0, 'request')).toBe('0 requests');
+    expect(countOf(2, 'entry', 'entries')).toBe('2 entries');
+    expect(countOf(1, 'entry', 'entries')).toBe('1 entry');
+    expect(plural(5, 'stub')).toBe('stubs');
   });
 
   it('formats durations and relative times', () => {

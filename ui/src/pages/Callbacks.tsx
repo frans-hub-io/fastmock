@@ -13,7 +13,7 @@ import { docsUrl } from '../lib/docs';
 import { useDensity, type Tone } from '../lib/ui';
 import { SpaceBadge } from '../components/spaces';
 import { EmptyState, ErrorState, LoadingState } from '../components/States';
-import { formatAbsolute, headerValue } from '../lib/format';
+import { countOf, formatAbsolute, headerValue } from '../lib/format';
 
 const STATUS_TONE: Record<string, Tone> = { pending: 'info', sent: 'success', failed: 'danger' };
 
@@ -40,7 +40,7 @@ export default function Callbacks() {
   const clear = useApiMutation<void, { deleted: number }>({
     fn: () => unwrap(client.DELETE('/__admin/callbacks', { params: { query: spaceQ } })),
     invalidate: [['callbacks']],
-    success: (d) => `Deleted ${d.deleted} callbacks`,
+    success: (d) => `Deleted ${countOf(d.deleted, 'callback')}`,
   });
 
   return (

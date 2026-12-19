@@ -8,6 +8,7 @@ import { notifySuccess } from '../api/mutations';
 import { can } from '../auth/permissions';
 import { useAuth, useSpaceChoice } from '../auth/useAuth';
 import { readFileText } from '../lib/download';
+import { countOf } from '../lib/format';
 import { SpaceField } from './spaces';
 import { detectImportKind, GLOBAL_ONLY_IMPORTS, type ImportKind } from '../lib/stubs';
 
@@ -109,7 +110,7 @@ export function ImportModal({ opened, onClose }: { opened: boolean; onClose: () 
       if (!dryRun) {
         await qc.invalidateQueries({ queryKey: ['stubs'] });
         await qc.invalidateQueries({ queryKey: ['info'] });
-        notifySuccess(`Imported ${r.imported} stubs${r.removed ? `, replaced ${r.removed}` : ''}`);
+        notifySuccess(`Imported ${countOf(r.imported, 'stub')}${r.removed ? `, replaced ${r.removed}` : ''}`);
       }
     } catch (e) {
       setError(errorMessage(e));

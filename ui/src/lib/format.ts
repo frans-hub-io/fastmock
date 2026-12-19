@@ -1,3 +1,11 @@
+export function plural(n: number, one: string, many = `${one}s`): string {
+  return n === 1 ? one : many;
+}
+
+export function countOf(n: number, one: string, many = `${one}s`): string {
+  return `${String(n)} ${plural(n, one, many)}`;
+}
+
 export function formatAbsolute(at: string | number | Date): string {
   const d = new Date(at);
   if (Number.isNaN(d.getTime())) return String(at);

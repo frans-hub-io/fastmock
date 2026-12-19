@@ -12,6 +12,7 @@ import { Permitted } from '../components/Permitted';
 import { DetailList, PageHeader, SectionCard, Time } from '../components/common';
 import { ErrorState, LoadingState, NotAvailable } from '../components/States';
 import { docsUrl } from '../lib/docs';
+import { countOf } from '../lib/format';
 import { isHttpUrl, tagError } from '../lib/screens';
 import classes from './Recordings.module.css';
 
@@ -151,7 +152,7 @@ export default function Recordings() {
   const stop = useApiMutation<void, { stopped: boolean; recordedStubs: number }>({
     fn: () => unwrap(client.POST('/__admin/recordings/stop')),
     invalidate: [['recordings'], ['stubs'], ['info']],
-    success: (d) => `Recording stopped, ${d.recordedStubs} stubs recorded`,
+    success: (d) => `Recording stopped, ${countOf(d.recordedStubs, 'stub')} recorded`,
   });
 
   if (status.isLoading) return <LoadingState />;

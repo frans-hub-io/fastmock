@@ -24,7 +24,7 @@ import { useAuth, useCan, useSpaceQuery } from '../auth/useAuth';
 import { BarList, Legend, SegmentBar, Sparkline, VolumeChart } from '../components/charts';
 import { MethodBadge, PathText, SectionCard, StatusBadge, Time } from '../components/common';
 import { EmptyState, ErrorState, LoadingState } from '../components/States';
-import { formatDuration } from '../lib/format';
+import { formatDuration, plural } from '../lib/format';
 import { pathKindOf } from '../lib/path';
 import { stubFromJournal, stubPath, stubTitle, urlKind } from '../lib/stubs';
 import { bucketize, compact, formatMs, hitsByStub, latency, statusClasses } from '../lib/traffic';
@@ -253,12 +253,15 @@ export default function Dashboard() {
             {readJournal ? (
               windowTotal ? (
                 <>
-                  <strong>{compact(windowTotal)}{capped ? '+' : ''} requests</strong> reached the mock port in the last hour
-                  {matchRate !== undefined && (
-                    <>
-                      ; <strong>{matchRate}%</strong> of them matched a stub
-                    </>
-                  )}
+                  <strong>{compact(windowTotal)}{capped ? '+' : ''} {plural(capped ? 2 : windowTotal, 'request')}</strong> reached the mock port in the last hour
+                  {matchRate !== undefined &&
+                    (windowTotal === 1 && !capped ? (
+                      <>; it {matchRate ? 'matched a stub' : 'matched no stub'}</>
+                    ) : (
+                      <>
+                        ; <strong>{matchRate}%</strong> of them matched a stub
+                      </>
+                    ))}
                   .
                 </>
               ) : (

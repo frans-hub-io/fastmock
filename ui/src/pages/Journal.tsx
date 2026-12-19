@@ -32,7 +32,7 @@ import { EmptyState, ErrorState, LoadingState } from '../components/States';
 import { GrpcCallView } from '../components/GrpcView';
 import { grpcCodeName } from '../lib/grpc';
 import { toCurl } from '../lib/curl';
-import { formatAbsolute, headerValue } from '../lib/format';
+import { countOf, formatAbsolute, headerValue } from '../lib/format';
 import { docsUrl } from '../lib/docs';
 import { stubFromJournal } from '../lib/stubs';
 import { faultDetail, faultLabel } from '../lib/fault';
@@ -268,7 +268,7 @@ export default function Journal() {
   const clear = useApiMutation<void, { deleted: number }>({
     fn: () => unwrap(client.DELETE('/__admin/requests', { params: { query: spaceQ } })),
     invalidate: [['requests']],
-    success: (d) => `Cleared ${d.deleted} journal entries`,
+    success: (d) => `Cleared ${countOf(d.deleted, 'journal entry', 'journal entries')}`,
   });
 
   return (
@@ -421,7 +421,7 @@ export default function Journal() {
           density={density}
           footer={
             <Text size="xs" c="dimmed">
-              Showing {list.data.requests.length} entries{live ? ' · live' : ' · paused'}
+              Showing {countOf(list.data.requests.length, 'entry', 'entries')}{live ? ' · live' : ' · paused'}
             </Text>
           }
         >
