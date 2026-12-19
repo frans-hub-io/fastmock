@@ -24,7 +24,11 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           persist-credentials: false
-          sparse-checkout: Cargo.toml
+          sparse-checkout: |
+            Cargo.toml
+            deploy/helm/fastmock/Chart.yaml
+            deploy/helm/fastmock-operator/Chart.yaml
+            docs/release-notes.md
           sparse-checkout-cone-mode: false
       - name: check the tag
         id: version
@@ -39,6 +43,17 @@ jobs:
           workspace=$(sed -n '/^\[workspace.package\]/,/^\[/{s/^version = "\(.*\)"$/\1/p}' Cargo.toml)
           if [ "$workspace" != "$version" ]; then
             echo "::error::tag $TAG does not match the workspace version $workspace"
+            exit 1
+          fi
+          for chart in fastmock fastmock-operator; do
+            app=$(sed -n 's/^appVersion: *"\(.*\)"$/\1/p' "deploy/helm/$chart/Chart.yaml")
+            if [ "$app" != "$version" ]; then
+              echo "::error::tag $TAG does not match the appVersion $app of the $chart chart"
+              exit 1
+            fi
+          done
+          if ! grep -qxF "## $version" docs/release-notes.md; then
+            echo "::error::docs/release-notes.md has no section ## $version"
             exit 1
           fi
           case "$version" in
@@ -230,3 +245,147 @@ jobs:
           subject-name: docker.io/franshub/${{ matrix.image }}
           subject-digest: ${{ steps.digest.outputs.digest }}
           push-to-registry: true
+
+  chart:
+    needs: [version, publish]
+    if: needs.version.outputs.prerelease == 'false'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      contents: read
+      packages: write
+      id-token: write
+      attestations: write
+    strategy:
+      fail-fast: false
+      matrix:
+        chart: [fastmock, fastmock-operator]
+    env:
+      CHART_REPO: ghcr.io/frans-hub-io/charts
+      OIDC_ISSUER: https://token.actions.githubusercontent.com
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - uses: azure/setup-helm@2f5e7bc67f1f9972ab16657bb795f36d8f04de0e
+        with:
+          version: v3.22.1
+      - uses: sigstore/cosign-installer@881c63bd87e38389154debd8331404ce7ca8a3ab
+      - name: package the chart
+        id: package
+        env:
+          CHART: ${{ matrix.chart }}
+          VERSION: ${{ needs.version.outputs.version }}
+        run: |
+          set -euo pipefail
+          dir="deploy/helm/$CHART"
+          app=$(sed -n 's/^appVersion: *"\(.*\)"$/\1/p' "$dir/Chart.yaml")
+          chart_version=$(sed -n 's/^version: *//p' "$dir/Chart.yaml")
+          if [ "$app" != "$VERSION" ]; then
+            echo "::error::the $CHART chart has appVersion $app, expected $VERSION"
+            exit 1
+          fi
+          if [ "$CHART" = fastmock ]; then
+            helm repo add cnpg https://cloudnative-pg.github.io/charts
+            helm repo add valkey https://valkey.io/valkey-helm/
+            helm dependency build "$dir"
+          fi
+          mkdir -p "$RUNNER_TEMP/chart"
+          helm package "$dir" --destination "$RUNNER_TEMP/chart"
+          test -f "$RUNNER_TEMP/chart/$CHART-$chart_version.tgz"
+          echo "version=$chart_version" >> "$GITHUB_OUTPUT"
+      - name: push and sign the chart
+        id: push
+        env:
+          CHART: ${{ matrix.chart }}
+          CHART_VERSION: ${{ steps.package.outputs.version }}
+          REGISTRY_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          helm registry login ghcr.io --username "$GITHUB_ACTOR" --password-stdin <<< "$REGISTRY_TOKEN"
+          docker login ghcr.io --username "$GITHUB_ACTOR" --password-stdin <<< "$REGISTRY_TOKEN"
+          if helm show chart "oci://$CHART_REPO/$CHART" --version "$CHART_VERSION" > /dev/null 2>&1; then
+            echo "::error::$CHART $CHART_VERSION is already in oci://$CHART_REPO; bump the chart version"
+            exit 1
+          fi
+          helm push "$RUNNER_TEMP/chart/$CHART-$CHART_VERSION.tgz" "oci://$CHART_REPO" 2>&1 | tee "$RUNNER_TEMP/helm-push.txt"
+          digest=$(sed -n 's/^Digest: *//p' "$RUNNER_TEMP/helm-push.txt" | tail -n 1)
+          if ! printf '%s' "$digest" | grep -Eq '^sha256:[0-9a-f]{64}$'; then
+            echo "::error::no digest in the helm push output"
+            exit 1
+          fi
+          echo "digest=$digest" >> "$GITHUB_OUTPUT"
+          cosign sign --yes "$CHART_REPO/$CHART@$digest"
+          cosign verify \
+            --certificate-identity "https://github.com/$GITHUB_REPOSITORY/.github/workflows/release.yml@$GITHUB_REF" \
+            --certificate-oidc-issuer "$OIDC_ISSUER" \
+            "$CHART_REPO/$CHART@$digest" > /dev/null
+          echo "signed and verified $CHART_REPO/$CHART@$digest"
+      - uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8
+        with:
+          subject-name: ghcr.io/frans-hub-io/charts/${{ matrix.chart }}
+          subject-digest: ${{ steps.push.outputs.digest }}
+          push-to-registry: true
+
+  github-release:
+    needs: [version, publish, chart]
+    if: ${{ !cancelled() && needs.publish.result == 'success' && (needs.chart.result == 'success' || needs.chart.result == 'skipped') }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+          sparse-checkout: |
+            deploy/helm/fastmock/Chart.yaml
+            deploy/helm/fastmock-operator/Chart.yaml
+            docs/release-notes.md
+          sparse-checkout-cone-mode: false
+      - name: write the release notes
+        env:
+          VERSION: ${{ needs.version.outputs.version }}
+          PRERELEASE: ${{ needs.version.outputs.prerelease }}
+          DOCS: https://fastmock.franshub.io
+        run: |
+          set -euo pipefail
+          section=$(awk -v want="## $VERSION" '$0 == want { on = 1; next } on && /^## / { exit } on { print }' docs/release-notes.md)
+          if [ -z "$(printf '%s' "$section" | tr -d '[:space:]')" ]; then
+            echo "::error::docs/release-notes.md has no text under ## $VERSION"
+            exit 1
+          fi
+          fm_chart=$(sed -n 's/^version: *//p' deploy/helm/fastmock/Chart.yaml)
+          op_chart=$(sed -n 's/^version: *//p' deploy/helm/fastmock-operator/Chart.yaml)
+          {
+            printf '%s\n' "$section" | sed -E \
+              -e "s|\]\(#([^)]*)\)|](${DOCS}/release-notes/#\1)|g" \
+              -e "s|\]\(([a-z0-9_/-]+)\.md#([^)]*)\)|](${DOCS}/\1/#\2)|g" \
+              -e "s|\]\(([a-z0-9_/-]+)\.md\)|](${DOCS}/\1/)|g"
+            echo
+            echo "## Artifacts"
+            echo
+            echo "- Images: \`docker.io/franshub/fastmock:$VERSION\` and \`docker.io/franshub/fastmock-operator:$VERSION\` for \`linux/amd64\` and \`linux/arm64\`"
+            if [ "$PRERELEASE" = false ]; then
+              echo "- Helm charts: \`oci://ghcr.io/frans-hub-io/charts/fastmock\` version \`$fm_chart\` and \`oci://ghcr.io/frans-hub-io/charts/fastmock-operator\` version \`$op_chart\`"
+            fi
+            echo "- Signatures, provenance and SBOMs, and how to verify them: ${DOCS}/operations/security/#verifying-published-images-and-charts"
+          } > "$RUNNER_TEMP/notes.md"
+          cat "$RUNNER_TEMP/notes.md"
+      - name: publish the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.ref_name }}
+          VERSION: ${{ needs.version.outputs.version }}
+          PRERELEASE: ${{ needs.version.outputs.prerelease }}
+        run: |
+          set -euo pipefail
+          if gh release view "$TAG" --repo "$GITHUB_REPOSITORY" > /dev/null 2>&1; then
+            gh release edit "$TAG" --repo "$GITHUB_REPOSITORY" --notes-file "$RUNNER_TEMP/notes.md"
+            exit 0
+          fi
+          flags=(--repo "$GITHUB_REPOSITORY" --verify-tag --title "FastMock $VERSION" --notes-file "$RUNNER_TEMP/notes.md")
+          if [ "$PRERELEASE" = true ]; then
+            flags+=(--prerelease)
+          fi
+          gh release create "$TAG" "${flags[@]}"
