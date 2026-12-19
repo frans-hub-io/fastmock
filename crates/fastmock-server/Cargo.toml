@@ -85,7 +85,7 @@ rcgen = { version = "0.14", features = ["pem"] }
 reqwest = { workspace = true, features = ["http2"] }
 tokio = { workspace = true, features = ["test-util"] }
 sqlx.workspace = true
-tokio-tungstenite = "0.29"
+tokio-tungstenite = "0.30"
 rmcp = { workspace = true, features = ["client", "transport-streamable-http-client-reqwest"] }
 tonic = { version = "=0.14.9", default-features = false, features = ["transport", "codegen", "gzip"] }
 tonic-prost = "=0.14.9"
