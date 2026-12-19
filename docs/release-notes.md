@@ -1,5 +1,42 @@
 # Release notes
 
+## 0.1.1
+
+Published as `franshub/fastmock:0.1.1` and `franshub/fastmock-operator:0.1.1` for `linux/amd64` and `linux/arm64`.
+Helm charts: `fastmock` 0.4.1 and `fastmock-operator` 0.3.1, now also in the OCI registry
+`oci://ghcr.io/frans-hub-io/charts`. This is a patch release: a dependency update with security fixes, a fix for the
+`fastmock` chart on recent Helm versions, and documentation corrections.
+
+Highlights:
+
+- **Security fix through a dependency update.** serde_json 1.0.157 and serde 1.0.230 fix RUSTSEC-2026-0649,
+  RUSTSEC-2026-0650 and RUSTSEC-2026-0659. Other updates: h2 0.4.21, mail-parser 1.0.3, clap 4.6.10, anyhow
+  1.0.105, ipnet 2.12.3 and the npm dependencies of the web UI.
+- **Helm chart schema.** The values schema of the `fastmock` chart listed `"5"` and `5` in one enum for
+  `messaging.mqtt.version`, which Helm 3.18 to 3.21 and 4.0 to 4.2 reject as an invalid schema, so
+  `helm install`, `helm template` and `helm lint` failed with them. The value takes `"5"`, `"3.1.1"` or `5` as
+  before, and CI now renders both charts with Helm 3.18 to 4.3. See [Helm chart](operations/helm.md).
+- **Charts in an OCI registry.** Install with
+  `helm install fastmock oci://ghcr.io/frans-hub-io/charts/fastmock --version 0.4.1`, or from a clone of the
+  `v0.1.1` tag. The charts are signed with cosign and carry build provenance like the images, and each release now
+  has a GitHub release. See [Helm chart](operations/helm.md) and
+  [Verifying published images and charts](operations/security.md#verifying-published-images-and-charts).
+- **Build information.** `GET /__admin/version` of the release images reports the commit in `gitSha` (it was
+  `null`), and `fastmock --help` describes every command. See [Admin API](guide/admin-api.md).
+- **Web UI.** Counts of one use the singular (`1 request`, `Showing 1 entry`).
+- **Documentation.** Getting started installs the published charts and runs the Compose example from the
+  published image; [Importing](guide/importing.md) describes what OpenAPI request validation checks and what the
+  `400` answer contains, with an example document; corrections to [Kafka](guide/kafka.md) topic creation and to
+  [MQTT and AMQP](guide/mqtt-amqp.md) (the RabbitMQ `guest` user); the Admin API reference opens in the dark
+  scheme like the rest of the site.
+
+### Upgrading
+
+0.1.1 is a drop-in replacement for 0.1.0: no database migrations, no changed settings and no changed chart values.
+Upgrade the image, or the charts to `fastmock` 0.4.1 and `fastmock-operator` 0.3.1 (see the
+[Helm upgrade notes](operations/helm.md#upgrade-notes)). From an older version, read the [0.1.0](#010) section
+first.
+
 ## 0.1.0
 
 Published as `franshub/fastmock:0.1.0` and `franshub/fastmock-operator:0.1.0` for `linux/amd64` and `linux/arm64`.

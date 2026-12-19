@@ -28,8 +28,8 @@ The chart is published as an OCI artifact; each FastMock release lists its chart
 
 ```sh
 helm upgrade --install fastmock-operator oci://ghcr.io/frans-hub-io/charts/fastmock-operator --version 0.3.1 -n fastmock-system --create-namespace \
-  --set image.repository=registry.example.com/platform/fastmock-operator --set image.tag=0.1.0 \
-  --set server.image.repository=registry.example.com/platform/fastmock --set server.image.tag=0.1.0
+  --set image.repository=registry.example.com/platform/fastmock-operator --set image.tag=0.1.1 \
+  --set server.image.repository=registry.example.com/platform/fastmock --set server.image.tag=0.1.1
 ```
 
 Helm installs the CRDs (`fastmocks.fastmock.franshub.io`, `mockapis.fastmock.franshub.io`, version `v1alpha1`) on first install.

@@ -54,7 +54,7 @@ connection settings.
 **1. Admin tokens.** One `name:role:sha256hex` entry per line, under the key `tokens`:
 
 ```sh
-fastmock hash-token --generate          # or: docker run --rm fastmock:0.1.0 hash-token --generate
+fastmock hash-token --generate          # or: docker run --rm fastmock:0.1.1 hash-token --generate
 CI_HASH=$(fastmock hash-token "$CI_TOKEN")   # an existing token: prints only the hex hash
 kubectl -n mocks create secret generic fastmock-admin-tokens \
   --from-literal=tokens="$(printf 'ci:editor:%s\nops:admin:%s\ngrafana:viewer:%s\n' "$CI_HASH" "$OPS_HASH" "$VIEW_HASH")"
@@ -70,7 +70,7 @@ kubectl -n mocks create secret generic fastmock-storage \
 
 ```sh
 helm upgrade --install fastmock oci://ghcr.io/frans-hub-io/charts/fastmock --version 0.4.1 -n mocks \
-  --set image.repository=registry.example.com/platform/fastmock --set image.tag=0.1.0 \
+  --set image.repository=registry.example.com/platform/fastmock --set image.tag=0.1.1 \
   --set admin.tokensSecret.name=fastmock-admin-tokens \
   --set storage.database.existingSecret=fastmock-storage \
   --set storage.valkey.existingSecret=fastmock-storage
@@ -353,7 +353,7 @@ A values file that covers the list below (all of it renders with `helm template`
 ```yaml
 image:
   repository: registry.example.com/platform/fastmock
-  tag: 0.1.0
+  tag: 0.1.1
 replicaCount: 3
 admin:
   tokensSecret:
@@ -750,6 +750,10 @@ start-up: after rotating it, `kubectl rollout restart deploy/<fullname>`.
   in `postgres` mode and a restricted Valkey ACL user, add the channel rule `&<prefix>mail:events:*` and
   `+publish +psubscribe`; otherwise the pods stop at start-up. With per-table grants, grant the new tables before
   upgrading.
+- **FastMock 0.1.1** (charts `fastmock` 0.4.1 and `fastmock-operator` 0.3.1): no migrations and no changed values.
+  The `fastmock` chart renders with Helm 3.18 to 3.21 and 4.0 to 4.2 again (`messaging.mqtt.version` in the
+  schema). The charts are also published in `oci://ghcr.io/frans-hub-io/charts`; an installation from a checkout can
+  switch to the OCI reference with `helm upgrade`.
 - **FastMock 0.1.0** (same chart versions as 0.1.0-rc.1): no changes since 0.1.0-rc.1.
 - **FastMock 0.1.0-rc.1** (charts `fastmock` 0.4.0 and `fastmock-operator` 0.3.0): one migration adds the columns
   `fm_outbox.templated_host` and `fm_outbox.hops`; with per-table grants, allow it before upgrading (older replicas

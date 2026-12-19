@@ -392,11 +392,12 @@ Audit actions: `mail.message.delete`, `mail.messages.delete`, `mail.message.labe
 
 ```sh
 curl -s -H "Authorization: Bearer $FASTMOCK_TOKEN" http://localhost:9090/__admin/version
-# {"version":"0.1.0","gitSha":"3f2c1ab","features":["grpc","kafka","sse","chaos","recording","verification","files","import-openapi","import-wiremock","import-postman","import-har"]}
+# {"version":"0.1.1","gitSha":"3f2c1ab0d9e8c7b6a5f4e3d2c1b0a9f8e7d6c5b4","features":["grpc","kafka","mqtt","amqp","sse","chaos","recording","verification","files","tokens","import-openapi","import-wiremock","import-postman","import-har"]}
 ```
 
 `features` lists `tokens` when the server supports [managed tokens](#managed-tokens), and `mail`,
-`mail.providers`, `mail.imap` and `mail.pop3` when [mail](mail.md#enabling-mail) and its listeners are on. `gitSha` is set when the binary was built with the `FASTMOCK_GIT_SHA` environment variable, otherwise `null`.
+`mail.providers`, `mail.imap` and `mail.pop3` when [mail](mail.md#enabling-mail) and its listeners are on. `gitSha` is set when the binary was built with the `FASTMOCK_GIT_SHA` environment variable, otherwise `null`; the
+release images set it to the full commit of the release tag from 0.1.1 on.
 `GET /info` returns the version, storage kind, uptime, number of loaded stubs (`stubsLoaded`, only those the caller can see), plugins and the caller's identity:
 `principal` with `name`, `kind`, `role` and `permissions`: `global`, per-space lists in `spaces`, and `allSpaces`,
 the permissions granted in [all spaces](../operations/access-control.md#all-spaces) (empty when none; they also

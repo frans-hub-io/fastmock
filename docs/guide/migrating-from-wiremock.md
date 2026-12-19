@@ -140,7 +140,7 @@ With Testcontainers, the FastMock image runs as a `GenericContainer`:
 static final String TOKEN = "fm_test_" + UUID.randomUUID().toString().replace("-", "");
 
 @Container
-static final GenericContainer<?> FASTMOCK = new GenericContainer<>("registry.example.com/platform/fastmock:0.1.0")
+static final GenericContainer<?> FASTMOCK = new GenericContainer<>("registry.example.com/platform/fastmock:0.1.1")
         .withEnv("FASTMOCK_STORAGE", "memory")
         .withEnv("FASTMOCK_ADMIN_TOKENS", "tests:admin:" + sha256Hex(TOKEN))
         .withExposedPorts(8080, 9090)

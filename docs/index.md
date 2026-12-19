@@ -308,5 +308,5 @@ It runs as a single binary or container, as a Helm release, or through a Kuberne
 - `FASTMOCK_TOKEN` holds an admin token (`fastmock hash-token --generate`); calls that change something need the
   `editor` role, a few need `admin`.
 - Example host names use `example.com`, example addresses `198.51.100.0/24` and `203.0.113.0/24`.
-- Outputs shown on these pages come from real runs of FastMock 0.1.0, shortened where marked.
+- Outputs shown on these pages come from real runs of FastMock 0.1.1, shortened where marked.
 - Contact: [info@franshub.io](mailto:info@franshub.io).

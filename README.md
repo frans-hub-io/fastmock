@@ -6,7 +6,7 @@ mocks, captures the messages an application publishes so tests can wait for and 
 replicas share stubs, scenarios, the request journal and the callback queue. It runs as a single binary or
 container, as a Helm release, or through a Kubernetes operator.
 
-Status: stable (`0.1.0`).
+Status: stable (`0.1.1`).
 
 The control plane (admin API, web UI, OpenAPI description, metrics, health) listens on its own port and always
 requires a token.
@@ -37,12 +37,12 @@ FastMock covers the features that test suites typically use in WireMock, MockSer
 ## Quick start
 
 ```sh
-docker pull franshub/fastmock:0.1.0
-docker run --rm franshub/fastmock:0.1.0 hash-token --generate      # prints a token and its SHA-256
+docker pull franshub/fastmock:0.1.1
+docker run --rm franshub/fastmock:0.1.1 hash-token --generate      # prints a token and its SHA-256
 export FASTMOCK_TOKEN=<token>
 
 docker run --rm -p 127.0.0.1:8080:8080 -p 127.0.0.1:9090:9090 \
-  -e FASTMOCK_STORAGE=memory -e FASTMOCK_ADMIN_TOKENS="me:admin:<sha256>" franshub/fastmock:0.1.0
+  -e FASTMOCK_STORAGE=memory -e FASTMOCK_ADMIN_TOKENS="me:admin:<sha256>" franshub/fastmock:0.1.1
 
 curl -s -X POST localhost:9090/__admin/stubs -H "Authorization: Bearer $FASTMOCK_TOKEN" \
   -H 'content-type: application/json' -d '{
