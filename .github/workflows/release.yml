@@ -105,6 +105,10 @@ jobs:
           bash .github/scripts/check-binary.sh \
             "$RUNNER_TEMP/$BINARY" "$reported" "$BINARY $VERSION" \
             "$GITHUB_WORKSPACE" /src/crates /usr/local/cargo /usr/local/rustup /root/
+          if [ "$BINARY" = fastmock ] && ! grep -aqF "$GITHUB_SHA" "$RUNNER_TEMP/$BINARY"; then
+            echo "::error::$BINARY does not embed the commit $GITHUB_SHA for /__admin/version"
+            exit 1
+          fi
       - id: build
         uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc
         with:

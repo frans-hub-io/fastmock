@@ -24,7 +24,9 @@ WORKDIR /src
 COPY Cargo.toml Cargo.lock ./
 COPY crates ./crates
 COPY --from=ui /src/ui/dist ./ui/dist
-ENV CARGO_INCREMENTAL=0 \
+ARG REVISION=
+ENV FASTMOCK_GIT_SHA=${REVISION} \
+    CARGO_INCREMENTAL=0 \
     CARGO_PROFILE_RELEASE_DEBUG=0 \
     CARGO_TERM_COLOR=never \
     TARGET_CC=musl-gcc \
