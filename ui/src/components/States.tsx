@@ -1,6 +1,6 @@
 import { Alert, Anchor, Button, Center, Group, Loader, Stack, Text, ThemeIcon } from '@mantine/core';
 import { IconAlertTriangle, IconBook2, IconInbox, IconLock, IconPlugConnectedX } from '@tabler/icons-react';
-import { useId, type ReactNode } from 'react';
+import type { ReactNode } from 'react';
 import { ApiError, errorMessage, isForbidden, isNotFound } from '../api/http';
 import { useFeature, useTokensApi } from '../api/features';
 import classes from './States.module.css';
@@ -58,33 +58,10 @@ export function ErrorState({ error, onRetry }: { error: unknown; onRetry?: () =>
   );
 }
 
-/** A self-made illustration from the brand's shapes: two slanted cards (the monogram's italic), a gold dot. */
+/** The brand grid with one square in the product colour, and the icon of the empty screen in the frame. */
 function Illustration({ icon }: { icon: ReactNode }) {
-  const id = useId().replace(/:/g, '');
   return (
     <div className={classes.art} aria-hidden>
-      <svg viewBox="0 0 160 120" width="160" height="120" focusable="false">
-        <defs>
-          <linearGradient id={`${id}f`} x1="0" y1="0" x2="1" y2="1">
-            <stop offset="0" className={classes.fransA} />
-            <stop offset="1" className={classes.fransB} />
-          </linearGradient>
-          <linearGradient id={`${id}h`} x1="0" y1="0" x2="1" y2="1">
-            <stop offset="0" className={classes.hubA} />
-            <stop offset="1" className={classes.hubB} />
-          </linearGradient>
-        </defs>
-        <ellipse cx="80" cy="66" rx="72" ry="46" className={classes.blob} />
-        <g transform="skewX(-10) translate(14 0)">
-          <rect x="36" y="22" width="70" height="56" rx="10" className={classes.back} />
-          <rect x="50" y="36" width="74" height="58" rx="11" fill={`url(#${id}f)`} />
-          <rect x="60" y="76" width="30" height="5" rx="2.5" className={classes.line} />
-          <rect x="94" y="76" width="16" height="5" rx="2.5" className={classes.lineSoft} />
-        </g>
-        <circle cx="134" cy="28" r="9" fill={`url(#${id}h)`} />
-        <circle cx="26" cy="92" r="5" className={classes.dot} />
-        <circle cx="146" cy="88" r="3" className={classes.dot} />
-      </svg>
       <span className={classes.artIcon}>{icon}</span>
     </div>
   );

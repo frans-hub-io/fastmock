@@ -1,61 +1,24 @@
 .art {
   position: relative;
-  width: 160px;
-  height: 120px;
-  margin-bottom: 4px;
+  display: grid;
+  place-items: center;
+  width: 80px;
+  height: 80px;
+  margin-bottom: 8px;
+  border: 1px solid var(--fh-color-border-strong);
 }
 
-.art svg {
-  display: block;
+.art::after {
+  content: '';
+  position: absolute;
+  top: -1px;
+  right: -1px;
+  width: 16px;
+  height: 16px;
+  background: var(--fh-product-fastmock);
 }
 
 .artIcon {
-  position: absolute;
-  left: 50%;
-  top: 46%;
-  transform: translate(-28%, -40%);
   display: inline-flex;
-  color: #fffcff;
-}
-
-.blob {
-  fill: var(--fm-param-bg);
-}
-
-.back {
-  fill: var(--fh-color-surface);
-  stroke: var(--fm-param-border);
-  stroke-width: 1.5;
-}
-
-.line {
-  fill: rgba(255, 252, 255, 0.85);
-}
-
-.lineSoft {
-  fill: rgba(255, 252, 255, 0.5);
-}
-
-.dot {
-  fill: var(--fm-param-border);
-}
-
-.fransA {
-  stop-color: var(--fh-color-brand-frans-gradient-start);
-}
-
-.fransB {
-  stop-color: var(--fh-color-brand-frans-gradient-end);
-}
-
-.hubA {
-  stop-color: var(--fh-color-brand-hub-gradient-start);
-}
-
-.hubB {
-  stop-color: var(--fh-color-brand-hub-gradient-end);
-}
-
-:root[data-theme='dark'] .artIcon {
-  color: #1a1522;
+  color: var(--fh-color-text);
 }

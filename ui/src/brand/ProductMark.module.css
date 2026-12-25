@@ -1,0 +1,32 @@
+.mark {
+  display: block;
+  flex-shrink: 0;
+}
+
+.ink {
+  fill: var(--fh-color-text);
+}
+
+.socket {
+  fill: var(--fh-color-brand);
+}
+
+.mark[data-brand='FastMock'] .socket {
+  fill: var(--fh-product-fastmock);
+}
+
+.mark[data-brand='FastProof'] .socket {
+  fill: var(--fh-product-fastproof);
+}
+
+.mark[data-brand='FastWAF'] .socket {
+  fill: var(--fh-product-fastwaf);
+}
+
+.mark[data-brand='FastSteer'] .socket {
+  fill: var(--fh-product-faststeer);
+}
+
+.light {
+  font-weight: 350;
+}

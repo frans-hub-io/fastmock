@@ -66,7 +66,6 @@
   border-radius: var(--mantine-radius-md);
   background: var(--fh-color-surface-raised);
   border: 1px solid var(--fm-hairline);
-  box-shadow: var(--fm-shadow-md);
   font-size: 0.78rem;
   pointer-events: none;
   white-space: nowrap;

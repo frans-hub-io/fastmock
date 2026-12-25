@@ -1,7 +1,6 @@
 .content {
   overflow: hidden;
   border: 1px solid var(--fm-hairline);
-  box-shadow: var(--fm-shadow-xl);
 }
 
 .inputRow {
@@ -34,8 +33,6 @@
 .group {
   font-size: 0.68rem;
   font-weight: 700;
-  text-transform: uppercase;
-  letter-spacing: 0.06em;
   color: var(--fh-color-text-muted);
   padding: 10px 10px 4px;
 }

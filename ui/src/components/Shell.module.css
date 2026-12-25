@@ -40,16 +40,6 @@
   gap: 8px;
 }
 
-.lockup img {
-  height: 24px;
-  width: auto;
-}
-
-.mark img {
-  height: 24px;
-  width: auto;
-}
-
 .mark {
   display: none;
 }
@@ -145,8 +135,6 @@
   width: 100%;
   font-size: 0.68rem;
   font-weight: 700;
-  text-transform: uppercase;
-  letter-spacing: 0.07em;
   color: var(--fh-color-text-muted);
   padding: 10px 8px 4px 10px;
   border-radius: var(--mantine-radius-sm);
@@ -393,13 +381,9 @@
   border-radius: 50%;
   flex-shrink: 0;
   font-size: 0.75rem;
-  font-weight: 800;
-  color: #fffcff;
-  background: linear-gradient(135deg, var(--fh-color-brand-frans-gradient-start), var(--fh-color-brand-frans-gradient-end));
-}
-
-:root[data-theme='dark'] .avatar {
-  color: #1a1522;
+  font-weight: 700;
+  color: var(--fh-color-on-accent);
+  background: var(--fh-color-accent);
 }
 
 .who {

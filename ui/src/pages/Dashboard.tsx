@@ -240,14 +240,13 @@ export default function Dashboard() {
   return (
     <Stack gap="lg">
       <section className={classes.hero} aria-labelledby="dash-title">
-        <span className={classes.heroArt} aria-hidden />
         <div className={classes.heroMain}>
           <span className={classes.eyebrow}>
             <span className={classes.slash} aria-hidden />
             {i?.name ?? 'FastMock'} {versionText ? `v${versionText}` : ''} · {i?.storage ?? '?'} storage
           </span>
           <h2 id="dash-title" className={classes.heroTitle}>
-            <span className={classes.nightGrad}>Dashboard</span>
+            Dashboard
           </h2>
           <p className={classes.lead}>
             {readJournal ? (
@@ -280,7 +279,6 @@ export default function Dashboard() {
             <Button
               size="md"
               variant="outline"
-              className={classes.ghost}
               leftSection={<IconRefresh size={18} />}
               onClick={() => void Promise.all([info.refetch(), win.refetch(), refresh()])}
             >
@@ -427,7 +425,7 @@ export default function Dashboard() {
                 ).map(([k, v]) => (
                   <div key={k} className={classes.latCell}>
                     <span className="fm-chip">{k}</span>
-                    <Text fw={800} className={classes.latValue}>
+                    <Text fw={700} className={classes.latValue}>
                       {formatMs(v)}
                     </Text>
                   </div>

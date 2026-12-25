@@ -3,7 +3,6 @@
   border-radius: var(--mantine-radius-lg);
   background: #fff;
   overflow: hidden;
-  box-shadow: var(--fm-shadow-xs);
 }
 
 .host :global(.swagger-ui) {

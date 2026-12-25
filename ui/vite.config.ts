@@ -11,7 +11,7 @@ function fontLicenses(): Plugin {
     name: 'fastmock-font-licenses',
     apply: 'build',
     generateBundle() {
-      for (const name of ['OFL-NotoSans.txt', 'OFL-JetBrainsMono.txt']) {
+      for (const name of ['OFL-Geologica.txt', 'OFL-JetBrainsMono.txt']) {
         this.emitFile({ type: 'asset', fileName: `assets/${name}`, source: readFileSync(new URL(`./src/assets/fonts/${name}`, import.meta.url)) });
       }
     },

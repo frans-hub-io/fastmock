@@ -27,8 +27,6 @@ import {
 } from '@tabler/icons-react';
 import { useState, type ReactNode } from 'react';
 import { Link, NavLink as RouterNavLink, useLocation } from 'react-router';
-import monogramDark from '../assets/brand/FransHub_monogram_dark.svg';
-import monogramLight from '../assets/brand/FransHub_monogram_light.svg';
 import { useTokensApi, useVersion } from '../api/features';
 import { accessSummary, can, kindLabel, spaceScoped, summaryLabel } from '../auth/permissions';
 import { useAuth, useSpace } from '../auth/useAuth';
@@ -37,6 +35,7 @@ import { CommandPalette } from './CommandPalette';
 import { isActive, navItemOf, visibleNav } from './nav';
 import classes from './Shell.module.css';
 import { SpaceSelect } from './spaces';
+import { ProductMark, ProductName } from '../brand/ProductMark';
 import { NoAccessState } from './States';
 
 const ROLE_COLOR: Record<string, string> = { viewer: 'gray', editor: 'blue', admin: 'grape' };
@@ -263,13 +262,13 @@ export function Shell({ children }: { children: ReactNode }) {
           <Burger opened={opened} onClick={toggle} hiddenFrom="md" size="sm" aria-label="Toggle navigation" />
           <Link to="/" className={`${classes.brand} ${spaces.enabled ? classes.brandCompact : ''}`} aria-label="FastMock">
             <span className={`${classes.lockup} ${spaces.enabled ? classes.lockupCompact : ''}`}>
-              <img src={monogramLight} alt="" width={42} height={24} className="fm-on-light" />
-              <img src={monogramDark} alt="" width={42} height={24} className="fm-on-dark" />
-              <span className="fm-wordmark">FastMock</span>
+              <ProductMark name="FastMock" size={24} />
+              <span className="fm-wordmark">
+                <ProductName name="FastMock" />
+              </span>
             </span>
             <span className={`${classes.mark} ${spaces.enabled ? classes.markCompact : ''}`}>
-              <img src={monogramLight} alt="" width={42} height={24} className="fm-on-light" />
-              <img src={monogramDark} alt="" width={42} height={24} className="fm-on-dark" />
+              <ProductMark name="FastMock" size={24} />
             </span>
           </Link>
           {info?.version && (
@@ -305,9 +304,10 @@ export function Shell({ children }: { children: ReactNode }) {
         </div>
         <Drawer opened={opened} onClose={close} size={288} title={
             <span className={classes.drawerTitle}>
-              <img src={monogramLight} alt="" width={37} height={21} className="fm-on-light" />
-              <img src={monogramDark} alt="" width={37} height={21} className="fm-on-dark" />
-              <span className="fm-wordmark">FastMock</span>
+              <ProductMark name="FastMock" size={24} />
+              <span className="fm-wordmark">
+                <ProductName name="FastMock" />
+              </span>
             </span>
           } hiddenFrom="md" classNames={{ body: classes.drawerBody }}>
           <Nav onNavigate={close} />

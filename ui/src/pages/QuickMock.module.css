@@ -83,7 +83,6 @@
   border-radius: var(--mantine-radius-md);
   border: 1px solid var(--fm-hairline);
   background: var(--fh-color-surface);
-  box-shadow: var(--fm-shadow-xs);
 }
 
 .stepHead {
@@ -101,7 +100,7 @@
   width: 30px;
   height: 30px;
   border-radius: 50%;
-  font-weight: 800;
+  font-weight: 700;
   font-variant-numeric: tabular-nums;
   color: var(--fh-color-on-accent);
   background: var(--fh-color-accent);
@@ -295,7 +294,6 @@
   max-height: calc(100dvh - var(--fm-header-height) - 2 * var(--mantine-spacing-md));
   overflow-y: auto;
   background: var(--fh-color-surface);
-  box-shadow: var(--fm-shadow-md);
 }
 
 .previewTabs {

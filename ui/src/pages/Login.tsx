@@ -1,11 +1,10 @@
 import { Alert, Anchor, Button, Code, Divider, Paper, PasswordInput, Stack, Text, Title } from '@mantine/core';
+import { ProductMark, ProductName } from '../brand/ProductMark';
 import { IconKey, IconLock, IconLogin2 } from '@tabler/icons-react';
 import { useQuery } from '@tanstack/react-query';
 import { useState } from 'react';
 import { Navigate, useLocation } from 'react-router';
 import { errorMessage } from '../api/http';
-import monogramDark from '../assets/brand/FransHub_monogram_dark.svg';
-import monogramLight from '../assets/brand/FransHub_monogram_light.svg';
 import { fetchAuthConfig, loginErrorMessage, takeLoginError } from '../auth/sso';
 import { useAuth } from '../auth/useAuth';
 import classes from './Login.module.css';
@@ -47,23 +46,19 @@ export function LoginPage() {
 
   return (
     <div className={classes.page}>
-      <div className={classes.backdrop} aria-hidden>
-        <span className={classes.shapeA} />
-        <span className={classes.shapeB} />
-        <span className={classes.shapeC} />
-      </div>
       <main className={classes.center}>
         <Paper withBorder radius="lg" p="xl" w="100%" maw={440} className={classes.card}>
           <form onSubmit={submit} noValidate>
             <Stack gap="lg">
               <Stack gap={6} align="center">
                 <Title order={1} lh={1} className={classes.logo}>
-                  <img src={monogramLight} alt="" width={63} height={36} className="fm-signature fm-on-light" />
-                  <img src={monogramDark} alt="" width={63} height={36} className="fm-signature fm-on-dark" />
-                  <span className="fm-wordmark fm-wordmark-lg">FastMock</span>
+                  <ProductMark name="FastMock" size={38} />
+                  <span className="fm-wordmark fm-wordmark-lg">
+                    <ProductName name="FastMock" />
+                  </span>
                 </Title>
-                <Text fw={800} size="xl" mt="xs" className="fm-login-title">
-                  Sign in to the <span className="fm-grad">admin console</span>
+                <Text fw={700} size="xl" mt="xs" className="fm-login-title">
+                  Sign in to the admin console
                 </Text>
                 <Text c="dimmed" size="sm" ta="center">
                   {sso ? 'Use your organization account, or an admin API token' : 'Use an admin API token issued for this server'}

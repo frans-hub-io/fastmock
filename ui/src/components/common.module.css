@@ -138,7 +138,6 @@
   border-radius: var(--mantine-radius-md);
   border: 1px solid var(--fm-hairline);
   background: var(--fm-tile-bg);
-  box-shadow: var(--fm-shadow-xs);
   min-width: 0;
   overflow: hidden;
 }
@@ -186,7 +185,7 @@
 .statValue {
   margin: 2px 0 0;
   font-size: 1.35rem;
-  font-weight: 800;
+  font-weight: 700;
   line-height: 1.2;
   letter-spacing: -0.01em;
   font-variant-numeric: tabular-nums;
@@ -294,7 +293,6 @@
   border: 1px solid var(--fm-hairline);
   background: color-mix(in srgb, var(--fh-color-surface) 92%, transparent);
   backdrop-filter: blur(8px);
-  box-shadow: var(--fm-shadow-lg);
 }
 
 .saveBar[data-dirty] {

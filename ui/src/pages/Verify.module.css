@@ -44,7 +44,7 @@
   height: 28px;
   border-radius: 9px;
   font-size: 0.85rem;
-  font-weight: 800;
+  font-weight: 700;
   color: var(--fm-param-fg);
   background: var(--fm-param-bg);
   border: 1px solid var(--fm-param-border);
@@ -74,17 +74,12 @@
   padding: var(--mantine-spacing-md);
   border-radius: var(--mantine-radius-lg);
   border: 1px solid var(--fh-semantic-danger-border);
-  background:
-    linear-gradient(180deg, var(--fh-semantic-danger-bg) 0%, transparent 140px),
-    var(--fm-tile-bg);
-  box-shadow: var(--fm-shadow-sm);
+  background: var(--fm-tile-bg);
 }
 
 .outcome[data-verified] {
   border-color: var(--fh-semantic-success-border);
-  background:
-    linear-gradient(180deg, var(--fh-semantic-success-bg) 0%, transparent 140px),
-    var(--fm-tile-bg);
+  background: var(--fm-tile-bg);
 }
 
 .outcomeIcon {
