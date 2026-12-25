@@ -5,8 +5,6 @@ hide:
 
 <div class="fm-hero" markdown>
 
-<p class="fm-hero__eyebrow">FastMock by FransHub</p>
-
 # FastMock documentation
 
 FastMock is an API mock server for test environments: HTTP, HTTPS with mTLS, gRPC, GraphQL, SOAP, WebSocket,

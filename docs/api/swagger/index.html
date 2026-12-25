@@ -11,32 +11,32 @@
   <link rel="stylesheet" href="vendor/swagger-ui.css">
   <script src="theme.js"></script>
   <style>
-    body { margin: 0; background: #fff; color: #24162f; }
-    .fm-bar { display: flex; flex-wrap: wrap; gap: 8px 16px; align-items: center; padding: 12px 16px; font: 14px "Noto Sans", system-ui, sans-serif; background: #ffd43b; border-bottom: 1px solid #e8b800; }
+    body { margin: 0; background: #fff; color: var(--fh-color-on-product); }
+    .fm-bar { display: flex; flex-wrap: wrap; gap: 8px 16px; align-items: center; padding: 12px 16px; font: 14px "Geologica", system-ui, sans-serif; color: var(--fh-color-on-product); background: var(--fh-color-product); }
     .fm-bar img { height: 20px; width: auto; }
-    .fm-bar a { color: #24162f; text-decoration: underline; text-underline-offset: 3px; }
-    .fm-bar button { margin-left: auto; padding: 4px 10px; font: inherit; color: #24162f; background: transparent; border: 1px solid #24162f; border-radius: 6px; cursor: pointer; }
+    .fm-bar a { color: var(--fh-color-on-product); text-decoration: underline; text-underline-offset: 3px; }
+    .fm-bar button { margin-left: auto; padding: 4px 10px; font: inherit; color: var(--fh-color-on-product); background: transparent; border: 1px solid var(--fh-color-on-product); border-radius: 4px; cursor: pointer; }
     .fm-bar .fm-logo-light { display: none; }
-    .swagger-ui { font-family: "Noto Sans", system-ui, sans-serif; }
-    .swagger-ui .info a { color: #6020a0; }
+    .swagger-ui { font-family: "Geologica", system-ui, sans-serif; }
+    .swagger-ui .info a { color: var(--fh-color-link); }
     .swagger-ui .opblock .opblock-summary-method { color: #fff; }
-    .swagger-ui .opblock.opblock-get { background: #dfeee5; border-color: #347750; }
-    .swagger-ui .opblock.opblock-get .opblock-summary-method { background: #347750; }
-    .swagger-ui .opblock.opblock-post { background: #e2eff8; border-color: #34709b; }
-    .swagger-ui .opblock.opblock-post .opblock-summary-method { background: #34709b; }
-    .swagger-ui .opblock.opblock-put { background: #eee5f6; border-color: #765198; }
-    .swagger-ui .opblock.opblock-put .opblock-summary-method { background: #765198; }
-    .swagger-ui .opblock.opblock-patch { background: #f5e7d5; border-color: #9b621e; }
-    .swagger-ui .opblock.opblock-patch .opblock-summary-method { background: #9b621e; }
-    .swagger-ui .opblock.opblock-delete { background: #f8e1dc; border-color: #af4a40; }
-    .swagger-ui .opblock.opblock-delete .opblock-summary-method { background: #af4a40; }
-    .swagger-ui .opblock.opblock-head { background: #ede7e2; border-color: #75645c; }
-    .swagger-ui .opblock.opblock-head .opblock-summary-method { background: #75645c; }
-    .swagger-ui .opblock.opblock-options { background: #ddecec; border-color: #46777e; }
-    .swagger-ui .opblock.opblock-options .opblock-summary-method { background: #46777e; }
+    .swagger-ui .opblock.opblock-get { background: var(--fh-http-get-bg); border-color: var(--fh-http-get-border); }
+    .swagger-ui .opblock.opblock-get .opblock-summary-method { background: var(--fh-http-get-fg); }
+    .swagger-ui .opblock.opblock-post { background: var(--fh-http-post-bg); border-color: var(--fh-http-post-border); }
+    .swagger-ui .opblock.opblock-post .opblock-summary-method { background: var(--fh-http-post-fg); }
+    .swagger-ui .opblock.opblock-put { background: var(--fh-http-put-bg); border-color: var(--fh-http-put-border); }
+    .swagger-ui .opblock.opblock-put .opblock-summary-method { background: var(--fh-http-put-fg); }
+    .swagger-ui .opblock.opblock-patch { background: var(--fh-http-patch-bg); border-color: var(--fh-http-patch-border); }
+    .swagger-ui .opblock.opblock-patch .opblock-summary-method { background: var(--fh-http-patch-fg); }
+    .swagger-ui .opblock.opblock-delete { background: var(--fh-http-delete-bg); border-color: var(--fh-http-delete-border); }
+    .swagger-ui .opblock.opblock-delete .opblock-summary-method { background: var(--fh-http-delete-fg); }
+    .swagger-ui .opblock.opblock-head { background: var(--fh-http-head-bg); border-color: var(--fh-http-head-border); }
+    .swagger-ui .opblock.opblock-head .opblock-summary-method { background: var(--fh-http-head-fg); }
+    .swagger-ui .opblock.opblock-options { background: var(--fh-http-options-bg); border-color: var(--fh-http-options-border); }
+    .swagger-ui .opblock.opblock-options .opblock-summary-method { background: var(--fh-http-options-fg); }
 
     html.dark-mode body { background: var(--fh-color-canvas); color: var(--fh-color-text); }
-    html.dark-mode .fm-bar { background: var(--fh-color-surface); border-bottom-color: var(--fh-color-accent); color: var(--fh-color-text); }
+    html.dark-mode .fm-bar { background: var(--fh-color-surface); border-bottom: 1px solid var(--fh-color-border); color: var(--fh-color-text); }
     html.dark-mode .fm-bar a { color: var(--fh-color-link); }
     html.dark-mode .fm-bar button { color: var(--fh-color-text); border-color: var(--fh-color-border-strong); }
     html.dark-mode .fm-bar .fm-logo-dark { display: none; }
@@ -88,7 +88,7 @@
   </style>
 </head>
 <body>
-  <div class="fm-bar"><img class="fm-logo-dark" src="../../assets/brand/FransHub_monogram_mono_dark.svg" alt=""><img class="fm-logo-light" src="../../assets/brand/FransHub_monogram_light.svg" alt=""><strong>FastMock Admin API</strong><a href="../../">Documentation</a><a href="../openapi.json">openapi.json</a><button type="button" id="fm-scheme">Light mode</button></div>
+  <div class="fm-bar"><img class="fm-logo-dark" src="../../assets/brand/FastMock-light.svg" alt=""><img class="fm-logo-light" src="../../assets/brand/FastMock-dark.svg" alt=""><strong>FastMock Admin API</strong><a href="../../">Documentation</a><a href="../openapi.json">openapi.json</a><button type="button" id="fm-scheme">Light mode</button></div>
   <div id="swagger-ui"></div>
   <script src="vendor/swagger-ui-bundle.js"></script>
   <script src="swagger-init.js"></script>

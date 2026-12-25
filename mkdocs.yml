@@ -28,7 +28,7 @@ theme:
       toggle:
         icon: material/brightness-7
         name: Switch to dark mode
-  logo: assets/brand/FransHub_monogram_light.svg
+  logo: assets/brand/FastMock-light.svg
   favicon: assets/brand/favicon.svg
   font: false
   features:
