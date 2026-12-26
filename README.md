@@ -13,6 +13,8 @@ requires a token.
 
 **Documentation: <https://fastmock.franshub.io/>** (sources in [docs/](docs/index.md))
 
+![FastMock dashboard: requests of the last hour, matched and unmatched traffic, stubs loaded, journal entries and pending callbacks](docs/assets/screens/dashboard.webp)
+
 ## Highlights
 
 | | |

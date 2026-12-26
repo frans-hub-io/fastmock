@@ -106,6 +106,8 @@ notification, and every destructive action (delete, clear, reset, remove all) as
 
 ### Dashboard
 
+![FastMock dashboard: requests of the last hour, matched and unmatched traffic, stubs loaded, journal entries and pending callbacks](../assets/screens/dashboard.webp)
+
 Server name, version (`GET /__admin/version`), storage, uptime, the signed-in principal, and four counters that
 link to the matching screen: stubs loaded, journal entries, unmatched requests and pending callbacks (refreshed
 every 5 seconds). Below them: the latest unmatched requests (click one to open it in the journal), the enabled
@@ -113,6 +115,8 @@ provider plugins with their mount paths, and a filterable view of the Prometheus
 link to the raw text for Grafana or `curl`.
 
 ### Stubs
+
+![FastMock stub list: name, request, status, priority and hits of each stub](../assets/screens/stubs.webp)
 
 A paginated table (25 per page) of all stubs with search by name or path, a tag filter and an
 all/enabled/disabled switch; the filters are kept in the URL. Each row has an on/off switch (a JSON merge patch
@@ -129,6 +133,8 @@ all/enabled/disabled switch; the filters are kept in the URL. Each row has an on
 
 ### Quick mock
 
+![FastMock quick mock: templates, the essentials form and the stub JSON it creates](../assets/screens/quick-mock.webp)
+
 A guided page for a first mock (`/ui/quick-mock`, shown to principals with `stubs:write`; an empty stubs page links
 to it). Templates prefill the form; step 1 sets method, path, status, body and headers, step 2 switches on
 behaviours that map to stub features: request matching, credentials (with a second stub that answers 401), delay,
@@ -140,6 +146,8 @@ data plane from the browser and shows the call as cURL, JavaScript, Python and J
 continues in the stub editor.
 
 ### Stub editor
+
+![FastMock stub editor: the request conditions on the left, the templated JSON response on the right](../assets/screens/stub-editor.webp)
 
 Opened from the stubs table (`/ui/stubs/<id>`), from **New stub**, or from "Create stub from this request" in the
 journal. It has three tabs:
@@ -195,6 +203,8 @@ data-plane port, for example `http://fastmock.example.com:8080` for a UI opened 
 `http://fastmock.example.com:9090/ui`. Any other target can only be tested with `curl`.
 
 ### Request journal
+
+![FastMock request journal: method, path, status, match result and duration of each request, with filters](../assets/screens/journal.webp)
 
 The newest requests first, refreshed every 2 seconds; **Pause** stops the refresh. Filters, all kept in the URL:
 matched/unmatched, method, path prefix, source (`stubs` or a plugin), body contains, correlation, since and a

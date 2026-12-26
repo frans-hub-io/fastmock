@@ -20,6 +20,8 @@ It runs as a single binary or container, as a Helm release, or through a Kuberne
 
 </div>
 
+![FastMock dashboard: requests of the last hour, matched and unmatched traffic, stubs loaded, journal entries and pending callbacks](assets/screens/dashboard.webp)
+
 ## Why FastMock
 
 <div class="grid cards fm-cards" markdown>
