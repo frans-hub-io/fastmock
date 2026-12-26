@@ -28,14 +28,14 @@ and a cluster running Kubernetes 1.30 or newer.
 Pull the published image and tag it with the name used on this page:
 
 ```sh
-docker pull franshub/fastmock:0.1.1
-docker tag franshub/fastmock:0.1.1 fastmock:0.1.1
+docker pull franshub/fastmock:0.1.2
+docker tag franshub/fastmock:0.1.2 fastmock:0.1.2
 ```
 
 Or build it from the repository root:
 
 ```sh
-docker build -t fastmock:0.1.1 .
+docker build -t fastmock:0.1.2 .
 ```
 
 The image is distroless, runs as user 65532 and starts `fastmock serve`. Without Docker, build the binary
@@ -49,7 +49,7 @@ In Kubernetes the cluster pulls the image itself; you still need it locally for 
 The admin API always needs a token. FastMock stores only the SHA-256 of each token:
 
 ```sh
-docker run --rm fastmock:0.1.1 hash-token --generate
+docker run --rm fastmock:0.1.2 hash-token --generate
 ```
 
 ```text
@@ -68,7 +68,7 @@ export FASTMOCK_TOKEN_HASH=6b0d...41c2
 For a token you already have, `hash-token` without `--generate` prints only the hex hash:
 
 ```sh
-export FASTMOCK_TOKEN_HASH=$(docker run --rm fastmock:0.1.1 hash-token "$FASTMOCK_TOKEN")
+export FASTMOCK_TOKEN_HASH=$(docker run --rm fastmock:0.1.2 hash-token "$FASTMOCK_TOKEN")
 ```
 
 ## 3. Start FastMock in memory mode
@@ -85,7 +85,7 @@ Memory mode keeps everything in the process: ideal for a laptop or a CI job.
       -e FASTMOCK_SECRET_DELIVERY_HOOK=change-me-to-a-long-random-key \
       -e FASTMOCK_STUB_SECRETS=delivery-hook \
       -e FASTMOCK_LOG_FORMAT=text \
-      fastmock:0.1.1
+      fastmock:0.1.2
     ```
 
 === "Docker Compose"
@@ -107,8 +107,8 @@ Memory mode keeps everything in the process: ideal for a laptop or a CI job.
     kubectl -n mocks create secret generic fastmock-secrets \
       --from-literal=delivery-hook=change-me-to-a-long-random-key
 
-    helm upgrade --install fastmock oci://ghcr.io/frans-hub-io/charts/fastmock --version 0.4.1 -n mocks \
-      --set image.repository=franshub/fastmock --set image.tag=0.1.1 \
+    helm upgrade --install fastmock oci://ghcr.io/frans-hub-io/charts/fastmock --version 0.4.2 -n mocks \
+      --set image.repository=franshub/fastmock --set image.tag=0.1.2 \
       --set admin.tokensSecret.name=fastmock-admin-tokens \
       --set secrets.existingSecret=fastmock-secrets --set 'secrets.stubSecrets={delivery-hook}' \
       --set storage.mode=memory --set replicaCount=1 --set pdb.enabled=false
@@ -130,10 +130,10 @@ Memory mode keeps everything in the process: ideal for a laptop or a CI job.
     pull from:
 
     ```sh
-    helm upgrade --install fastmock-operator oci://ghcr.io/frans-hub-io/charts/fastmock-operator --version 0.3.1 \
+    helm upgrade --install fastmock-operator oci://ghcr.io/frans-hub-io/charts/fastmock-operator --version 0.3.2 \
       -n fastmock-system --create-namespace \
-      --set image.repository=franshub/fastmock-operator --set image.tag=0.1.1 \
-      --set server.image.repository=franshub/fastmock --set server.image.tag=0.1.1
+      --set image.repository=franshub/fastmock-operator --set image.tag=0.1.2 \
+      --set server.image.repository=franshub/fastmock --set server.image.tag=0.1.2
     ```
 
     Put the token hash and the callback key into Secrets, label them so that the operator may mount them, and
@@ -187,7 +187,7 @@ curl -s localhost:9090/__admin/info -H "Authorization: Bearer $FASTMOCK_TOKEN" |
 ```
 
 ```json
-{"version": "0.1.1", "storage": "memory", "principal": {"name": "me", "role": "admin"}}
+{"version": "0.1.2", "storage": "memory", "principal": {"name": "me", "role": "admin"}}
 ```
 
 Without a valid token the admin API answers `401 {"error":"unauthorized","details":[]}`.
@@ -425,8 +425,8 @@ any number of replicas share stubs, scenarios, the journal and the callback queu
       --from-literal=postgres-password="$(openssl rand -hex 24)" --from-literal=password="$(openssl rand -hex 24)"
     kubectl -n mocks create secret generic fastmock-valkey --from-literal=password="$(openssl rand -hex 24)"
 
-    helm upgrade --install fastmock oci://ghcr.io/frans-hub-io/charts/fastmock --version 0.4.1 -n mocks \
-      --set image.repository=franshub/fastmock --set image.tag=0.1.1 \
+    helm upgrade --install fastmock oci://ghcr.io/frans-hub-io/charts/fastmock --version 0.4.2 -n mocks \
+      --set image.repository=franshub/fastmock --set image.tag=0.1.2 \
       --set admin.tokensSecret.name=fastmock-admin-tokens \
       --set secrets.existingSecret=fastmock-secrets --set 'secrets.stubSecrets={delivery-hook}' \
       --set postgresql.enabled=true \

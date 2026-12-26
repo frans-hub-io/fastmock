@@ -6,7 +6,7 @@ mocks, captures the messages an application publishes so tests can wait for and 
 replicas share stubs, scenarios, the request journal and the callback queue. It runs as a single binary or
 container, as a Helm release, or through a Kubernetes operator.
 
-Status: stable (`0.1.1`).
+Status: stable (`0.1.2`).
 
 The control plane (admin API, web UI, OpenAPI description, metrics, health) listens on its own port and always
 requires a token.
@@ -39,12 +39,12 @@ FastMock covers the features that test suites typically use in WireMock, MockSer
 ## Quick start
 
 ```sh
-docker pull franshub/fastmock:0.1.1
-docker run --rm franshub/fastmock:0.1.1 hash-token --generate      # prints a token and its SHA-256
+docker pull franshub/fastmock:0.1.2
+docker run --rm franshub/fastmock:0.1.2 hash-token --generate      # prints a token and its SHA-256
 export FASTMOCK_TOKEN=<token>
 
 docker run --rm -p 127.0.0.1:8080:8080 -p 127.0.0.1:9090:9090 \
-  -e FASTMOCK_STORAGE=memory -e FASTMOCK_ADMIN_TOKENS="me:admin:<sha256>" franshub/fastmock:0.1.1
+  -e FASTMOCK_STORAGE=memory -e FASTMOCK_ADMIN_TOKENS="me:admin:<sha256>" franshub/fastmock:0.1.2
 
 curl -s -X POST localhost:9090/__admin/stubs -H "Authorization: Bearer $FASTMOCK_TOKEN" \
   -H 'content-type: application/json' -d '{
@@ -123,7 +123,7 @@ See the [Java client guide](docs/guide/java-client.md) for every method, JUnit 5
 ## Kubernetes
 
 ```sh
-helm upgrade --install fastmock oci://ghcr.io/frans-hub-io/charts/fastmock --version 0.4.1 -n mocks \
+helm upgrade --install fastmock oci://ghcr.io/frans-hub-io/charts/fastmock --version 0.4.2 -n mocks \
   --set image.repository=franshub/fastmock \
   --set admin.tokensSecret.name=fastmock-admin-tokens \
   --set storage.database.existingSecret=fastmock-storage \

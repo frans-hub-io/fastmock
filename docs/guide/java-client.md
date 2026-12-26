@@ -2,7 +2,7 @@
 
 `clients/java` is a small client for the FastMock admin API, written for Java 25 with one dependency (Jackson
 databind). It creates stubs with a fluent builder or raw JSON, waits for requests and callbacks, verifies the
-journal, reads and verifies [captured messages](message-capture.md), and manages scenarios, files and imports. All examples on this page were run against FastMock 0.1.1.
+journal, reads and verifies [captured messages](message-capture.md), and manages scenarios, files and imports. All examples on this page were run against FastMock 0.1.2.
 
 - [Setup](#setup)
 - [Connecting](#connecting)
@@ -19,13 +19,13 @@ Build and publish the client to your Maven repository (or to the local one):
 
 ```sh
 cd clients/java
-gradle publishToMavenLocal        # io.franshub:fastmock-client:0.1.1
+gradle publishToMavenLocal        # io.franshub:fastmock-client:0.1.2
 ```
 
 ```kotlin
 // build.gradle.kts
 dependencies {
-    testImplementation("io.franshub:fastmock-client:0.1.1")
+    testImplementation("io.franshub:fastmock-client:0.1.2")
 }
 ```
 
@@ -34,7 +34,7 @@ dependencies {
 <dependency>
   <groupId>io.franshub</groupId>
   <artifactId>fastmock-client</artifactId>
-  <version>0.1.1</version>
+  <version>0.1.2</version>
   <scope>test</scope>
 </dependency>
 ```
@@ -335,7 +335,7 @@ class WithOwnFastMockTest {
     static final String TOKEN = "fm_test_" + UUID.randomUUID().toString().replace("-", "");
 
     @Container
-    static final GenericContainer<?> FASTMOCK = new GenericContainer<>("registry.example.com/platform/fastmock:0.1.1")
+    static final GenericContainer<?> FASTMOCK = new GenericContainer<>("registry.example.com/platform/fastmock:0.1.2")
             .withEnv("FASTMOCK_STORAGE", "memory")
             .withEnv("FASTMOCK_ADMIN_TOKENS", "tests:admin:" + sha256Hex(TOKEN))
             .withEnv("FASTMOCK_LOG_FORMAT", "text")

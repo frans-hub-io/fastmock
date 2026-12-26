@@ -19,15 +19,15 @@ Helm 3.8 or newer installs the chart from its OCI registry; each FastMock releas
 [release notes](../release-notes.md):
 
 ```sh
-helm show chart oci://ghcr.io/frans-hub-io/charts/fastmock --version 0.4.1
+helm show chart oci://ghcr.io/frans-hub-io/charts/fastmock --version 0.4.2
 ```
 
 The packaged chart contains its dependencies. To install from the source instead (for example from a mirror),
 clone the release tag and fetch the dependencies, then use `fastmock/deploy/helm/fastmock` wherever this page
-writes `oci://ghcr.io/frans-hub-io/charts/fastmock --version 0.4.1`:
+writes `oci://ghcr.io/frans-hub-io/charts/fastmock --version 0.4.2`:
 
 ```sh
-git clone --branch v0.1.1 --depth 1 https://github.com/frans-hub-io/fastmock
+git clone --branch v0.1.2 --depth 1 https://github.com/frans-hub-io/fastmock
 helm repo add cnpg https://cloudnative-pg.github.io/charts
 helm repo add valkey https://valkey.io/valkey-helm/
 helm dependency build fastmock/deploy/helm/fastmock
@@ -54,7 +54,7 @@ connection settings.
 **1. Admin tokens.** One `name:role:sha256hex` entry per line, under the key `tokens`:
 
 ```sh
-fastmock hash-token --generate          # or: docker run --rm fastmock:0.1.1 hash-token --generate
+fastmock hash-token --generate          # or: docker run --rm fastmock:0.1.2 hash-token --generate
 CI_HASH=$(fastmock hash-token "$CI_TOKEN")   # an existing token: prints only the hex hash
 kubectl -n mocks create secret generic fastmock-admin-tokens \
   --from-literal=tokens="$(printf 'ci:editor:%s\nops:admin:%s\ngrafana:viewer:%s\n' "$CI_HASH" "$OPS_HASH" "$VIEW_HASH")"
@@ -69,8 +69,8 @@ kubectl -n mocks create secret generic fastmock-storage \
 ```
 
 ```sh
-helm upgrade --install fastmock oci://ghcr.io/frans-hub-io/charts/fastmock --version 0.4.1 -n mocks \
-  --set image.repository=registry.example.com/platform/fastmock --set image.tag=0.1.1 \
+helm upgrade --install fastmock oci://ghcr.io/frans-hub-io/charts/fastmock --version 0.4.2 -n mocks \
+  --set image.repository=registry.example.com/platform/fastmock --set image.tag=0.1.2 \
   --set admin.tokensSecret.name=fastmock-admin-tokens \
   --set storage.database.existingSecret=fastmock-storage \
   --set storage.valkey.existingSecret=fastmock-storage
@@ -86,7 +86,7 @@ managed databases). One Secret holds the superuser password (`postgres-password`
 kubectl -n mocks create secret generic fastmock-postgresql \
   --from-literal=postgres-password="$(openssl rand -hex 24)" --from-literal=password="$(openssl rand -hex 24)"
 kubectl -n mocks create secret generic fastmock-valkey --from-literal=password="$(openssl rand -hex 24)"
-helm upgrade --install fastmock oci://ghcr.io/frans-hub-io/charts/fastmock --version 0.4.1 -n mocks \
+helm upgrade --install fastmock oci://ghcr.io/frans-hub-io/charts/fastmock --version 0.4.2 -n mocks \
   --set admin.tokensSecret.name=fastmock-admin-tokens \
   --set postgresql.enabled=true \
   --set postgresql.auth.existingSecret=fastmock-postgresql \
@@ -105,7 +105,7 @@ a `fastmock` database, and FastMock reads the connection URL from the `<release>
 operator generates:
 
 ```sh
-helm upgrade --install fastmock oci://ghcr.io/frans-hub-io/charts/fastmock --version 0.4.1 -n mocks \
+helm upgrade --install fastmock oci://ghcr.io/frans-hub-io/charts/fastmock --version 0.4.2 -n mocks \
   --set admin.tokensSecret.name=fastmock-admin-tokens \
   --set cnpg.enabled=true --set cnpg.cluster.instances=3 \
   --set valkey.enabled=true --set valkey.auth.usersExistingSecret=fastmock-valkey
@@ -118,7 +118,7 @@ Everything under `cnpg` is passed to the CloudNativePG `cluster` chart: backups 
 **2d. Memory mode** (one replica, nothing persisted):
 
 ```sh
-helm upgrade --install fastmock oci://ghcr.io/frans-hub-io/charts/fastmock --version 0.4.1 -n mocks \
+helm upgrade --install fastmock oci://ghcr.io/frans-hub-io/charts/fastmock --version 0.4.2 -n mocks \
   --set admin.tokensSecret.name=fastmock-admin-tokens \
   --set storage.mode=memory --set replicaCount=1 --set pdb.enabled=false
 ```
@@ -139,7 +139,7 @@ cluster tests use `http://fastmock.mocks.svc:8080` and `http://fastmock-admin.mo
 ## Upgrade and uninstall
 
 ```sh
-helm upgrade fastmock oci://ghcr.io/frans-hub-io/charts/fastmock --version 0.4.1 -n mocks -f values.yaml
+helm upgrade fastmock oci://ghcr.io/frans-hub-io/charts/fastmock --version 0.4.2 -n mocks -f values.yaml
 helm uninstall fastmock -n mocks
 ```
 
@@ -353,7 +353,7 @@ A values file that covers the list below (all of it renders with `helm template`
 ```yaml
 image:
   repository: registry.example.com/platform/fastmock
-  tag: 0.1.1
+  tag: 0.1.2
 replicaCount: 3
 admin:
   tokensSecret:
@@ -750,6 +750,7 @@ start-up: after rotating it, `kubectl rollout restart deploy/<fullname>`.
   in `postgres` mode and a restricted Valkey ACL user, add the channel rule `&<prefix>mail:events:*` and
   `+publish +psubscribe`; otherwise the pods stop at start-up. With per-table grants, grant the new tables before
   upgrading.
+- **FastMock 0.1.2** (charts `fastmock` 0.4.2 and `fastmock-operator` 0.3.2): no migrations and no changed values.
 - **FastMock 0.1.1** (charts `fastmock` 0.4.1 and `fastmock-operator` 0.3.1): no migrations and no changed values.
   The `fastmock` chart renders with Helm 3.18 to 3.21 and 4.0 to 4.2 again (`messaging.mqtt.version` in the
   schema). The charts are also published in `oci://ghcr.io/frans-hub-io/charts`; an installation from a checkout can

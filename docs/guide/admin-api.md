@@ -392,7 +392,7 @@ Audit actions: `mail.message.delete`, `mail.messages.delete`, `mail.message.labe
 
 ```sh
 curl -s -H "Authorization: Bearer $FASTMOCK_TOKEN" http://localhost:9090/__admin/version
-# {"version":"0.1.1","gitSha":"3f2c1ab0d9e8c7b6a5f4e3d2c1b0a9f8e7d6c5b4","features":["grpc","kafka","mqtt","amqp","sse","chaos","recording","verification","files","tokens","import-openapi","import-wiremock","import-postman","import-har"]}
+# {"version":"0.1.2","gitSha":"3f2c1ab0d9e8c7b6a5f4e3d2c1b0a9f8e7d6c5b4","features":["grpc","kafka","mqtt","amqp","sse","chaos","recording","verification","files","tokens","import-openapi","import-wiremock","import-postman","import-har"]}
 ```
 
 `features` lists `tokens` when the server supports [managed tokens](#managed-tokens), and `mail`,

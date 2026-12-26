@@ -480,7 +480,7 @@ From 0.1.1 the Helm charts in `oci://ghcr.io/frans-hub-io/charts` are signed and
 Check the signature and the provenance of an image (replace the version and, for the operator, the image name):
 
 ```sh
-VERSION=0.1.1
+VERSION=0.1.2
 IDENTITY="https://github.com/frans-hub-io/fastmock/.github/workflows/release.yml@refs/tags/v${VERSION}"
 ISSUER=https://token.actions.githubusercontent.com
 
@@ -503,7 +503,7 @@ The following checks were performed on each of these signatures:
 With the GitHub CLI (signed in), `gh attestation verify oci://docker.io/franshub/fastmock:${VERSION} --repo
 frans-hub-io/fastmock` checks the same provenance. A chart is verified like an image, for example
 `cosign verify --certificate-identity "$IDENTITY" --certificate-oidc-issuer "$ISSUER"
-ghcr.io/frans-hub-io/charts/fastmock:0.4.1`.
+ghcr.io/frans-hub-io/charts/fastmock:0.4.2`.
 
 Read the BuildKit SBOM and provenance of one platform, and the digest to pin:
 

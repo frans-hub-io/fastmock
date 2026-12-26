@@ -56,7 +56,7 @@ docker run --rm --name fastmock \
   -e FASTMOCK_ADMIN_TOKENS="me:admin:$FASTMOCK_TOKEN_HASH" \
   -e FASTMOCK_MAIL_ENABLED=true \
   -e FASTMOCK_MAIL_IMAP_LISTEN=0.0.0.0:1143 \
-  fastmock:0.1.1
+  fastmock:0.1.2
 ```
 
 The start-up log has one `mail listener started` line per listener. `GET /__admin/version` lists the mail

@@ -1,5 +1,18 @@
 # Release notes
 
+## 0.1.2
+
+Published as `franshub/fastmock:0.1.2` and `franshub/fastmock-operator:0.1.2` for `linux/amd64` and `linux/arm64`.
+Helm charts: `fastmock` 0.4.2 and `fastmock-operator` 0.3.2.
+
+- **New look of the web UI.** Colours, type, the product mark and icons follow the new FransHub design, in the dark and
+  the light theme. Screens, addresses and settings stay where they were.
+- **Documentation.** [Web UI](guide/ui.md) shows the main screens.
+
+### Upgrading
+
+0.1.2 is a drop-in replacement for 0.1.1: no database migrations, no changed settings and no changed chart values.
+
 ## 0.1.1
 
 Published as `franshub/fastmock:0.1.1` and `franshub/fastmock-operator:0.1.1` for `linux/amd64` and `linux/arm64`.
