@@ -14,7 +14,7 @@ use fastmock_core::{
 use serde_json::Value;
 use sqlx::migrate::Migrator;
 use sqlx::postgres::{PgConnectOptions, PgListener, PgPoolOptions, PgRow, PgSslMode};
-use sqlx::{ConnectOptions, PgPool, Postgres, QueryBuilder, Row};
+use sqlx::{AssertSqlSafe, ConnectOptions, PgPool, Postgres, QueryBuilder, Row};
 use uuid::Uuid;
 
 pub const STUBS_CHANNEL: &str = "fastmock_stubs";
@@ -281,7 +281,7 @@ async fn drop_invalid_pending_indexes(
         .filter(|m| m.no_tx && !m.migration_type.is_down_migration())
         .filter(|m| !applied.contains(&m.version))
     {
-        for name in concurrent_index_names(&m.sql) {
+        for name in concurrent_index_names(m.sql.as_str()) {
             let invalid: bool = sqlx::query_scalar(
                 "select exists (select 1 from pg_index i join pg_class c on c.oid = i.indexrelid \
                  where c.relname = $1 and c.relnamespace = current_schema()::regnamespace and not i.indisvalid)",
@@ -295,9 +295,11 @@ async fn drop_invalid_pending_indexes(
                     version = m.version,
                     "dropping an invalid index left by an interrupted migration; it is built again"
                 );
-                sqlx::query(&format!("drop index concurrently if exists \"{name}\""))
-                    .execute(&mut *conn)
-                    .await?;
+                sqlx::query(AssertSqlSafe(format!(
+                    "drop index concurrently if exists \"{name}\""
+                )))
+                .execute(&mut *conn)
+                .await?;
             }
         }
     }
@@ -355,7 +357,7 @@ impl PgStore {
         let result = async {
             let before = applied_versions(&mut conn).await?;
             drop_invalid_pending_indexes(&mut conn, &before).await?;
-            MIGRATOR.run_direct(&mut *conn).await?;
+            MIGRATOR.run_direct(None, &mut *conn, false).await?;
             let rows: Vec<(i64, String, i64)> = sqlx::query_as(
                 "select version, description, execution_time from _sqlx_migrations where success order by version",
             )
@@ -472,7 +474,7 @@ impl PgStore {
     }
 }
 
-fn push_spaces<'a>(qb: &mut QueryBuilder<'a, Postgres>, f: &'a SpaceFilter) {
+fn push_spaces(qb: &mut QueryBuilder<Postgres>, f: &SpaceFilter) {
     match f {
         SpaceFilter::Any => {}
         SpaceFilter::Global => {
@@ -648,7 +650,7 @@ impl StubStore for PgStore {
     }
 }
 
-fn journal_where<'a>(qb: &mut QueryBuilder<'a, Postgres>, f: &'a JournalFilter) {
+fn journal_where(qb: &mut QueryBuilder<Postgres>, f: &JournalFilter) {
     qb.push(" where true");
     if let Some(v) = &f.source {
         qb.push(" and source = ").push_bind(v);
@@ -813,9 +815,9 @@ impl JournalStore for PgStore {
             .rows_affected())
     }
     async fn get(&self, id: i64) -> StoreResult<Option<JournalEntry>> {
-        let row = sqlx::query(&format!(
+        let row = sqlx::query(AssertSqlSafe(format!(
             "select {JOURNAL_COLUMNS} from fm_journal where id = $1"
-        ))
+        )))
         .bind(id)
         .fetch_optional(&self.pool)
         .await?;
@@ -929,7 +931,7 @@ impl OutboxStore for PgStore {
         .bind(now)
         .execute(&self.pool)
         .await?;
-        let rows = sqlx::query(&format!(
+        let rows = sqlx::query(AssertSqlSafe(format!(
             "with due as (
                 select id as due_id from fm_outbox
                 where status = 'pending' and attempts < max_attempts and due_at <= $1 and (lease_until is null or lease_until <= $1)
@@ -940,7 +942,7 @@ impl OutboxStore for PgStore {
             update fm_outbox o set lease_until = $3, attempts = o.attempts + 1
             from due where o.id = due.due_id
             returning {OUTBOX_COLUMNS}"
-        ))
+        )))
         .bind(now)
         .bind(limit.max(0))
         .bind(lease_until)
@@ -1230,9 +1232,9 @@ impl TokenStore for PgStore {
             .bind(now)
             .execute(&mut *tx)
             .await?;
-        let inserted = sqlx::query(&format!(
+        let inserted = sqlx::query(AssertSqlSafe(format!(
             "insert into fm_api_tokens ({TOKEN_COLUMNS}) values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14) on conflict (name) where revoked_at is null do nothing"
-        ))
+        )))
         .bind(t.id)
         .bind(no_nul(&t.name))
         .bind(&t.sha256)
@@ -1256,9 +1258,9 @@ impl TokenStore for PgStore {
     }
 
     async fn get(&self, id: Uuid) -> StoreResult<Option<ApiToken>> {
-        let r = sqlx::query(&format!(
+        let r = sqlx::query(AssertSqlSafe(format!(
             "select {TOKEN_COLUMNS} from fm_api_tokens where id = $1"
-        ))
+        )))
         .bind(id)
         .fetch_optional(&self.pool)
         .await?;
@@ -1266,9 +1268,9 @@ impl TokenStore for PgStore {
     }
 
     async fn by_hash(&self, sha256: &str) -> StoreResult<Option<ApiToken>> {
-        let r = sqlx::query(&format!(
+        let r = sqlx::query(AssertSqlSafe(format!(
             "select {TOKEN_COLUMNS} from fm_api_tokens where sha256 = $1"
-        ))
+        )))
         .bind(sha256)
         .fetch_optional(&self.pool)
         .await?;
@@ -1276,9 +1278,9 @@ impl TokenStore for PgStore {
     }
 
     async fn list(&self) -> StoreResult<Vec<ApiToken>> {
-        let rows = sqlx::query(&format!(
+        let rows = sqlx::query(AssertSqlSafe(format!(
             "select {TOKEN_COLUMNS} from fm_api_tokens order by created_at desc, id desc limit 10000"
-        ))
+        )))
         .fetch_all(&self.pool)
         .await?;
         rows.iter().map(row_to_token).collect()

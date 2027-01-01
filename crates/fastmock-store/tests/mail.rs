@@ -25,7 +25,7 @@ async fn fresh_database() -> Option<String> {
     let mut admin = sqlx::PgConnection::connect(&admin_url)
         .await
         .expect("admin connection");
-    sqlx::query(&format!("create database {db}"))
+    sqlx::query(sqlx::AssertSqlSafe(format!("create database {db}")))
         .execute(&mut admin)
         .await
         .unwrap();

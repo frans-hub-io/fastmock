@@ -18,7 +18,7 @@ async fn fresh_database() -> Option<String> {
     let mut admin = sqlx::PgConnection::connect(&admin_url)
         .await
         .expect("admin connection");
-    sqlx::query(&format!("create database {db}"))
+    sqlx::query(sqlx::AssertSqlSafe(format!("create database {db}")))
         .execute(&mut admin)
         .await
         .unwrap();
@@ -415,10 +415,12 @@ async fn running_replicas_survive_added_columns() {
         "fm_audit",
         "fm_api_tokens",
     ] {
-        sqlx::query(&format!("alter table {table} add column added_later text"))
-            .execute(&mut other)
-            .await
-            .unwrap();
+        sqlx::query(sqlx::AssertSqlSafe(format!(
+            "alter table {table} add column added_later text"
+        )))
+        .execute(&mut other)
+        .await
+        .unwrap();
     }
     for _ in 0..3 {
         run_queries(&pg).await;

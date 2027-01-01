@@ -27,7 +27,7 @@ async fn pg_storage() -> Option<StorageKind> {
     let valkey_url = std::env::var("FASTMOCK_TEST_VALKEY_URL").ok()?;
     let db = format!("fm_jtf_{}", uuid::Uuid::new_v4().simple());
     let mut c = sqlx::PgConnection::connect(&admin_url).await.unwrap();
-    sqlx::query(&format!("create database {db}"))
+    sqlx::query(sqlx::AssertSqlSafe(format!("create database {db}")))
         .execute(&mut c)
         .await
         .unwrap();

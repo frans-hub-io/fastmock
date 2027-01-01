@@ -11,7 +11,7 @@ async fn the_postgres_capture_store_conforms() {
     };
     let db = format!("fm_capture_{}", Uuid::new_v4().simple());
     let mut admin = sqlx::PgConnection::connect(&admin_url).await.unwrap();
-    sqlx::query(&format!("create database {db}"))
+    sqlx::query(sqlx::AssertSqlSafe(format!("create database {db}")))
         .execute(&mut admin)
         .await
         .unwrap();
@@ -20,7 +20,7 @@ async fn the_postgres_capture_store_conforms() {
     pg.migrate().await.unwrap();
     conformance::run(&PgCaptureStore::new(pg.pool().clone())).await;
     pg.pool().close().await;
-    let _ = sqlx::query(&format!("drop database {db}"))
+    let _ = sqlx::query(sqlx::AssertSqlSafe(format!("drop database {db}")))
         .execute(&mut admin)
         .await;
 }

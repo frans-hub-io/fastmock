@@ -163,7 +163,7 @@ async fn pg_storage() -> Option<StorageKind> {
     let valkey_url = std::env::var("FASTMOCK_TEST_VALKEY_URL").ok()?;
     let db = format!("fm_srv_{}", uuid::Uuid::new_v4().simple());
     let mut c = sqlx::PgConnection::connect(&admin_url).await.unwrap();
-    sqlx::query(&format!("create database {db}"))
+    sqlx::query(sqlx::AssertSqlSafe(format!("create database {db}")))
         .execute(&mut c)
         .await
         .unwrap();
@@ -1139,7 +1139,7 @@ async fn phase4_chaos_sse_xpath_graphql_and_kafka() {
         .unwrap();
     let v = avro.last().unwrap().record.value.clone().unwrap();
     assert_eq!(v[0], 0, "Confluent magic byte");
-    let parsed = apache_avro::Schema::parse(&schema).unwrap();
+    let parsed = apache_avro::Schema::parse(schema.clone()).unwrap();
     #[allow(deprecated)]
     let decoded = apache_avro::from_avro_datum(&parsed, &mut &v[5..], None).unwrap();
     assert_eq!(

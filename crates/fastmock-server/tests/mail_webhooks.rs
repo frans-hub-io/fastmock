@@ -14,7 +14,7 @@ use bytes::Bytes;
 use fastmock_mail::MailConfig;
 use fastmock_server::auth::hash_token;
 use fastmock_server::config::{Config, StorageKind};
-use hmac::{Hmac, Mac};
+use hmac::{Hmac, KeyInit, Mac};
 use serde_json::{Value, json};
 use sha2::Sha256;
 use sqlx::Connection;
@@ -46,7 +46,7 @@ async fn storages() -> Vec<StorageKind> {
     };
     let db = format!("fm_mailhook_{}", uuid::Uuid::new_v4().simple());
     let mut c = sqlx::PgConnection::connect(&admin_url).await.unwrap();
-    sqlx::query(&format!("create database {db}"))
+    sqlx::query(sqlx::AssertSqlSafe(format!("create database {db}")))
         .execute(&mut c)
         .await
         .unwrap();

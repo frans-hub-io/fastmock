@@ -204,8 +204,8 @@ impl ValkeyMailEvents {
         capacity: usize,
     ) -> anyhow::Result<Self> {
         let config = redis::aio::ConnectionManagerConfig::new()
-            .set_connection_timeout(IO_TIMEOUT)
-            .set_response_timeout(IO_TIMEOUT)
+            .set_connection_timeout(Some(IO_TIMEOUT))
+            .set_response_timeout(Some(IO_TIMEOUT))
             .set_number_of_retries(1);
         let conn = tokio::time::timeout(
             Duration::from_secs(30),

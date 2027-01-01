@@ -678,7 +678,7 @@ async fn shared_storage() -> Option<StorageKind> {
     let valkey_url = std::env::var("FASTMOCK_TEST_VALKEY_URL").ok()?;
     let db = format!("fm_async_{}", uuid::Uuid::new_v4().simple());
     let mut c = sqlx::PgConnection::connect(&admin_url).await.unwrap();
-    sqlx::query(&format!("create database {db}"))
+    sqlx::query(sqlx::AssertSqlSafe(format!("create database {db}")))
         .execute(&mut c)
         .await
         .unwrap();
@@ -895,7 +895,7 @@ async fn async_mocks_publish_to_kafka_from_one_leader() {
             .unwrap();
         let got = count_messages(&client, &mut avro_cursor, Duration::from_secs(3)).await;
         assert_eq!(got.len(), 1);
-        let parsed = apache_avro::Schema::parse(&schema).unwrap();
+        let parsed = apache_avro::Schema::parse(schema.clone()).unwrap();
         let decoded = fastmock_kafka::decode_avro(&parsed, got[0].value.as_ref().unwrap()).unwrap();
         assert_eq!(decoded, json!({"lumens": 1, "note": "n-1"}));
         let spec = json!({"asyncapi": "2.6.0", "info": {"title": "lights", "version": "1"},

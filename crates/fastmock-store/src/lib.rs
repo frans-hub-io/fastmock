@@ -125,9 +125,9 @@ pub async fn connect(
     .context("Valkey settings")?;
     let info = client.get_connection_info();
     tracing::info!(
-        addr = %info.addr,
-        tls = matches!(info.addr, redis::ConnectionAddr::TcpTls { .. }),
-        acl_user = info.redis.username.as_deref().unwrap_or("default"),
+        addr = %info.addr(),
+        tls = matches!(info.addr(), redis::ConnectionAddr::TcpTls { .. }),
+        acl_user = info.redis_settings().username().unwrap_or("default"),
         "connecting to Valkey"
     );
     let hot = tokio::time::timeout(
