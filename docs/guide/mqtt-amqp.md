@@ -260,7 +260,7 @@ starting with `replies.`; a plain `amq.default` entry allows none. The AsyncAPI 
 
 ## TLS and authentication
 
-TLS uses rustls (TLS 1.2 and 1.3) with the ring provider. The broker certificate is verified against the public
+TLS uses rustls (TLS 1.2 and 1.3). The broker certificate is verified against the public
 Mozilla roots compiled into the binary plus the certificates of the `*_TLS_CA_FILE` bundle; verification cannot be
 switched off. The certificate must name the host of the URL. `*_TLS_CERT_FILE` (leaf first, then intermediates)
 and `*_TLS_KEY_FILE` (unencrypted PEM) present a client certificate for mTLS; set both or neither. For `mqtts://`

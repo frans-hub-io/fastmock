@@ -33,7 +33,7 @@ spaces:
 "#;
 
 fn prom() -> metrics_exporter_prometheus::PrometheusHandle {
-    let _ = rustls::crypto::ring::default_provider().install_default();
+    let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
     static H: OnceLock<metrics_exporter_prometheus::PrometheusHandle> = OnceLock::new();
     H.get_or_init(|| fastmock_server::telemetry::prometheus().unwrap())
         .clone()
@@ -928,7 +928,7 @@ async fn starttls_over_tcp_refuses_pipelined_plaintext() {
         roots.add(cert.unwrap()).unwrap();
     }
     let cfg = rustls::ClientConfig::builder_with_provider(Arc::new(
-        rustls::crypto::ring::default_provider(),
+        rustls::crypto::aws_lc_rs::default_provider(),
     ))
     .with_safe_default_protocol_versions()
     .unwrap()

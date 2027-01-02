@@ -86,7 +86,7 @@ fn hash_token_output(token: &str, generate: bool) -> String {
 /// Runs the `fastmock` command line with the plugins registered through
 /// [`register_plugins`](crate::register_plugins).
 pub async fn run() -> anyhow::Result<()> {
-    let _ = rustls::crypto::ring::default_provider().install_default();
+    let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
     let cli = Cli::parse();
     match cli.command.unwrap_or(Command::Serve) {
         Command::Serve => serve().await,

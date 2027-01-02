@@ -117,7 +117,7 @@ pub fn valkey_client(
         .map(|p| crate::pem::read_certs("Valkey CA file (FASTMOCK_VALKEY_TLS_CA_FILE)", p))
         .transpose()?;
     if is_tls {
-        let _ = rustls::crypto::ring::default_provider().install_default();
+        let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
     }
     let client = if tls.is_set() {
         redis::Client::build_with_tls(

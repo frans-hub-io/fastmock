@@ -25,7 +25,7 @@ const SCHEMA: &str = r#"{"type":"string"}"#;
 
 #[tokio::test]
 async fn registrations_go_to_the_subject_path_and_nothing_else() {
-    let _ = rustls::crypto::ring::default_provider().install_default();
+    let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
     let (url, paths) = registry().await;
     let r = SchemaRegistry::new(&url).unwrap();
     r.register("orders-value", SCHEMA).await.unwrap();
@@ -52,7 +52,7 @@ async fn registrations_go_to_the_subject_path_and_nothing_else() {
 
 #[tokio::test]
 async fn the_registration_cache_is_bounded_and_keyed_by_the_schema() {
-    let _ = rustls::crypto::ring::default_provider().install_default();
+    let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
     let (url, paths) = registry().await;
     let r = SchemaRegistry::new(&url).unwrap();
     let big = format!(r#"{{"type":"string","doc":"{}"}}"#, "x".repeat(10_000));
