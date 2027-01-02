@@ -350,6 +350,7 @@ impl SchemaRegistry {
         if !base.starts_with("http://") && !base.starts_with("https://") {
             anyhow::bail!("schema registry URL must start with http:// or https://");
         }
+        let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
         let mut http = reqwest::Client::builder().timeout(Duration::from_secs(10));
         if let Some(ca) = &opts.ca_file {
             for c in read_ca_bundle(ca)? {
