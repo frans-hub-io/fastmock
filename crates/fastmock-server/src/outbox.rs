@@ -436,6 +436,7 @@ pub fn client_builder(
     timeout: Duration,
     extra_roots: &[reqwest::Certificate],
 ) -> reqwest::ClientBuilder {
+    let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
     let mut builder = reqwest::Client::builder();
     for c in extra_roots {
         builder = builder.add_root_certificate(c.clone());

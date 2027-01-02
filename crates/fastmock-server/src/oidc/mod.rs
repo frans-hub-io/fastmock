@@ -171,6 +171,7 @@ impl Oidc {
                 hosts.push(h.clone());
             }
         }
+        let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
         let hosts = Arc::new(hosts);
         let roots = match &settings.ca_file {
             Some(p) => load_ca(p)?,
