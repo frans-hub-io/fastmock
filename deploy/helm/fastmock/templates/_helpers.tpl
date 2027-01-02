@@ -190,3 +190,43 @@ verify-full
 {{- end -}}
 {{- end -}}
 {{- end -}}
+
+{{- define "fastmock.bytes" -}}
+{{- $q := toString . -}}
+{{- $units := dict "" 1 "k" 1000 "M" 1000000 "G" 1000000000 "T" 1000000000000 "Ki" 1024 "Mi" 1048576 "Gi" 1073741824 "Ti" 1099511627776 -}}
+{{- $unit := regexFind "[A-Za-z]*$" $q -}}
+{{- $number := trimSuffix $unit $q -}}
+{{- if and (hasKey $units $unit) (regexMatch "^[0-9]+([.][0-9]+)?$" $number) -}}
+{{- mulf (float64 $number) (float64 (get $units $unit)) | floor | int64 -}}
+{{- else -}}0{{- end -}}
+{{- end -}}
+
+{{- define "fastmock.memoryValidate" -}}
+{{- $memory := include "fastmock.bytes" (dig "limits" "memory" "" (.Values.resources | default dict)) | int64 -}}
+{{- if $memory -}}
+{{- $part := div $memory 32 -}}
+{{- $parts := dict "limits.maxInflightBodyBytes" (list .Values.limits.maxInflightBodyBytes (mul $part 8)) -}}
+{{- if eq .Values.storage.mode "memory" -}}
+{{- $_ := set $parts "journal.maxBytes" (list .Values.journal.maxBytes (mul $part 4)) -}}
+{{- if dig "enabled" false (.Values.mail | default dict) -}}
+{{- $_ := set $parts "mail.limits.memoryBytes" (list (dig "limits" "memoryBytes" "" .Values.mail) (mul $part 5)) -}}
+{{- end -}}
+{{- if .Values.messaging.capture.enabled -}}
+{{- $_ := set $parts "messaging.capture.limits.maxBytes" (list (dig "limits" "maxBytes" "" .Values.messaging.capture) (mul $part 3)) -}}
+{{- end -}}
+{{- end -}}
+{{- $sum := int64 0 -}}
+{{- $set := list -}}
+{{- range $name, $v := $parts -}}
+{{- if index $v 0 -}}
+{{- $sum = add $sum (index $v 0 | int64) -}}
+{{- $set = append $set $name -}}
+{{- else -}}
+{{- $sum = add $sum (index $v 1 | int64) -}}
+{{- end -}}
+{{- end -}}
+{{- if and $set (gt (mul $sum 4) (mul $memory 3)) -}}
+{{- fail (printf "%s: the server may keep %d bytes in memory with these settings, more than three quarters of resources.limits.memory: lower or remove them, or raise the memory limit to at least %d bytes" (join ", " $set) $sum (div (add (mul $sum 4) 2) 3)) -}}
+{{- end -}}
+{{- end -}}
+{{- end -}}

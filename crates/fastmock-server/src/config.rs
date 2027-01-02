@@ -6,6 +6,8 @@ use anyhow::{Context, bail};
 use fastmock_store::{MigrateMode, PgTls, StorageOptions, ValkeyTls};
 use ipnet::IpNet;
 
+use crate::limits::{Limits, MemoryPlan};
+
 #[derive(Clone, PartialEq, Eq)]
 pub enum StorageKind {
     Memory,
@@ -246,6 +248,8 @@ pub struct Config {
     pub capture: crate::broker_settings::CaptureConfig,
     /// Proxying and recording of gRPC calls (`FASTMOCK_GRPC_PROXY_*`, `FASTMOCK_GRPC_RECORD_*`).
     pub grpc_proxy: GrpcProxyConfig,
+    /// Limits of connections and of the memory clients can fill.
+    pub limits: Limits,
 }
 
 /// Proxying and recording of gRPC calls.
@@ -729,6 +733,10 @@ pub fn parse_kafka_security(
 
 impl Config {
     pub fn for_tests(storage: StorageKind, tokens: Vec<String>) -> Self {
+        let limits = Limits::new(
+            &MemoryPlan::new(1024 * 1024 * 1024),
+            matches!(storage, StorageKind::Memory),
+        );
         Self {
             listen: "127.0.0.1:0".parse().unwrap(),
             admin_listen: "127.0.0.1:1".parse().unwrap(),
@@ -795,6 +803,7 @@ impl Config {
             amqp_allowed_exchanges: None,
             capture: Default::default(),
             grpc_proxy: Default::default(),
+            limits,
         }
     }
 
@@ -831,6 +840,17 @@ impl Config {
         let kafka_schema_registry = env("KAFKA_SCHEMA_REGISTRY_URL");
         let (kafka_security, kafka_schema_registry_options) =
             parse_kafka_security(&env, kafka_schema_registry.as_deref())?;
+        let plan = MemoryPlan::detect(match env("MEMORY_LIMIT_BYTES") {
+            Some(_) => Some(parse("MEMORY_LIMIT_BYTES", 0usize)?),
+            None => None,
+        });
+        let memory_mode = matches!(storage, StorageKind::Memory);
+        let limits = limits_from_env(&plan, memory_mode)?;
+        let capture_bytes = if memory_mode {
+            plan.capture as u64
+        } else {
+            crate::broker_settings::DEFAULT_MAX_BYTES
+        };
         let cfg = Self {
             listen: parse("LISTEN", "0.0.0.0:8080".parse()?)?,
             admin_listen: parse("ADMIN_LISTEN", "0.0.0.0:9090".parse()?)?,
@@ -898,7 +918,7 @@ impl Config {
             kafka_security,
             kafka_schema_registry_options,
             plugin_overrides: Default::default(),
-            max_inflight_body_bytes: parse("MAX_INFLIGHT_BODY_BYTES", 256 * 1024 * 1024usize)?,
+            max_inflight_body_bytes: parse("MAX_INFLIGHT_BODY_BYTES", plan.inflight)?,
             journal_queue: parse("JOURNAL_QUEUE", 2048usize)?.max(1),
             stub_secrets: env("STUB_SECRETS").map(|v| list(&v)).unwrap_or_default(),
             recording_max_stubs: parse("RECORDING_MAX_STUBS", 1000i64)?.max(1),
@@ -936,8 +956,9 @@ impl Config {
             mqtt_allowed_topics: env("MQTT_ALLOWED_TOPICS").map(|v| list(&v)),
             amqp: crate::broker_settings::amqp_settings(&env)?,
             amqp_allowed_exchanges: env("AMQP_ALLOWED_EXCHANGES").map(|v| list(&v)),
-            capture: crate::broker_settings::capture_settings(&env)?,
+            capture: crate::broker_settings::capture_settings_with(&env, capture_bytes)?,
             grpc_proxy: grpc_proxy_settings(&env)?,
+            limits,
         };
         if cfg.grpc_stream_idle_timeout.is_zero() || cfg.grpc_max_stream_duration.is_zero() {
             bail!(
@@ -963,6 +984,35 @@ impl Config {
         )?;
         Ok(Config { mail, ..cfg })
     }
+}
+
+fn limits_from_env(plan: &MemoryPlan, memory_mode: bool) -> anyhow::Result<Limits> {
+    let d = Limits::new(plan, memory_mode);
+    let connections = parse("MAX_CONNECTIONS", d.connections)?;
+    let admin_connections = parse("ADMIN_MAX_CONNECTIONS", d.admin_connections)?;
+    let l = Limits {
+        connections,
+        connections_per_ip: parse("MAX_CONNECTIONS_PER_IP", (connections / 2).max(1))?,
+        admin_connections,
+        admin_connections_per_ip: parse(
+            "ADMIN_MAX_CONNECTIONS_PER_IP",
+            (admin_connections / 4).max(1),
+        )?,
+        header_bytes: parse("MAX_HEADER_BYTES", d.header_bytes)?,
+        proxy_cidrs: list(&env("PROXY_CIDRS").unwrap_or_default())
+            .iter()
+            .map(|c| {
+                c.parse::<IpNet>()
+                    .with_context(|| format!("FASTMOCK_PROXY_CIDRS: {c}"))
+            })
+            .collect::<anyhow::Result<_>>()?,
+        journal_bytes: parse("JOURNAL_MAX_BYTES", d.journal_bytes)?,
+        journal_queue_bytes: parse("JOURNAL_QUEUE_BYTES", d.journal_queue_bytes)?,
+        mail_memory_bytes: parse("MAIL_MEMORY_BYTES", d.mail_memory_bytes)?,
+        file_cache_bytes: d.file_cache_bytes,
+    };
+    l.validate(memory_mode)?;
+    Ok(l)
 }
 
 /// Reads the `FASTMOCK_MAIL_*` settings through `get` (the name without `FASTMOCK_`, the raw value, so an

@@ -116,7 +116,8 @@ A missing body file answers `500 {"error":"response body file is not available"}
 | Response | Cause | Fix |
 |---|---|---|
 | `413 {"error":"request body too large"}` | Body larger than `FASTMOCK_MAX_BODY_BYTES` (10 MiB). | Raise the limit if the mocked API really accepts such bodies. Counted as `fastmock_requests_rejected_total{reason="body_too_large"}`. |
-| `503 {"error":"server busy: too many large requests in flight"}` with `Retry-After: 1` | The in-flight body budget (`FASTMOCK_MAX_INFLIGHT_BODY_BYTES`) was used up for 10 seconds; each request reserves three times its size. | Add replicas, raise the budget together with the memory limit, or reduce parallel large uploads. Counted as `fastmock_requests_rejected_total{reason="busy"}`. |
+| `503 {"error":"server busy: too many large requests in flight"}` with `Retry-After: 1` | The in-flight budget (`FASTMOCK_MAX_INFLIGHT_BODY_BYTES`), or the half of it one client address may use, was used up for 10 seconds; each request reserves three times its size. | Add replicas, raise the memory limit, or reduce parallel large uploads. Behind a load balancer set `FASTMOCK_PROXY_CIDRS`. Counted as `fastmock_requests_rejected_total{reason="busy"}`. |
+| `503 {"error":"server busy: try again later"}` and the connection closes | Too many open connections, in all or from one address. | See `fastmock_connections` and `fastmock_connections_refused_total`; close idle connections, raise `FASTMOCK_MAX_CONNECTIONS`, or set `FASTMOCK_PROXY_CIDRS` behind a load balancer. |
 | `502 {"error":"proxy failed", ...}` | A proxy stub could not reach its upstream. | See [Proxy stubs](../guide/proxy-and-chaos.md#proxy-stubs). |
 | Unexpected `5xx` or broken connections with `x-fastmock-chaos` header | A chaos rule fired. | `GET /__admin/chaos`; `DELETE /__admin/chaos` to remove all rules. |
 
@@ -128,6 +129,7 @@ A missing body file answers `500 {"error":"response body file is not available"}
 | The write queue was full and entries were dropped. | `fastmock_journal_dropped_total` > 0: raise `FASTMOCK_JOURNAL_QUEUE`, check PostgreSQL latency. |
 | PostgreSQL write errors. | `fastmock_journal_write_errors_total`, error log `journal write failed`; alert `FastMockStorageErrors`. |
 | Retention removed them. | `FASTMOCK_JOURNAL_RETENTION` (24 h). In memory mode at most 100,000 entries are kept. |
+| The journal reached its size. | `FASTMOCK_JOURNAL_MAX_BYTES`; the log says `journal size limit applied` with PostgreSQL. |
 | Journaling is off. | `FASTMOCK_JOURNAL_ENABLED`. |
 | Filters do not match. | `pathPrefix` is a prefix of the path without query; `correlation` must be exact; `since` is RFC 3339. |
 | Bodies end with `…[truncated N bytes]` or show `***`. | `FASTMOCK_JOURNAL_MAX_BODY_BYTES`, [redaction](security.md#redaction). |
@@ -224,11 +226,10 @@ operator log has a line per refusal (`FastMock refused`).
 | Condition | Fix |
 |---|---|
 | `Ready=False ImageNotAllowed` | Use an image under an allowed prefix, or extend `server.allowedImagePrefixes` in the operator chart. |
-| `Ready=False SecretNotAllowed` | Label the Secret named in the message: `kubectl label secret <name> fastmock.franshub.io/allow-mount=true`. |
-| `Ready=False SecretNotFound` | Create the Secret, or fix the name. |
+| `Ready=False SecretNotAllowed` | Create the Secret named in the message, or label it: `kubectl label secret <name> fastmock.franshub.io/allow-mount=true`. When the message names an annotation, add the field or issuer to it. |
 | `Ready=False SecretKeyNotFound` | The OIDC client Secret has no value under the key of `spec.oidc.clientSecretRef` (default `client-secret`): add it or fix the key. |
-| `Ready=False ConfigMapNotAllowed` | Label the access ConfigMap: `kubectl label configmap <name> fastmock.franshub.io/allow-mount=true`. |
-| `Ready=False ConfigMapNotFound` | Create the ConfigMap named in `spec.access.configMapRef`, or add the key (default `access.yaml`). |
+| `Ready=False ConfigMapNotAllowed` | Create the access ConfigMap, or label it: `kubectl label configmap <name> fastmock.franshub.io/allow-mount=true`. |
+| `Ready=False ConfigMapNotFound` | Add the key (default `access.yaml`) to the ConfigMap named in `spec.access.configMapRef`. |
 | `Ready=False EnvNotAllowed` | Remove the listed variables from `spec.env` and use the dedicated fields (`storage`, `adminTokensSecret`, `secretsSecret`, `access`). |
 | `Ready=False InvalidSpec` | Read the condition's `message`. Set `spec.storage.mode` (`memory` or `postgres`); `postgres` needs `database` and `valkey`; memory allows one replica. For `oidc.apiAudience must not be empty: remove it to turn bearer JWTs off` or `oidc.apiAudience must differ from oidc.clientId`, set the audience of the API tokens or remove `apiAudience`. |
 | `Ready=False Progressing` | Pods are not ready: `kubectl describe deploy <name>`, pod logs, [Readiness fails](#readiness-fails). |

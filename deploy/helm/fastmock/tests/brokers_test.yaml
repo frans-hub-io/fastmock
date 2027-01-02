@@ -183,9 +183,8 @@ tests:
       - equal:
           path: data.FASTMOCK_CAPTURE_MAX_AGE
           value: 24h
-      - equal:
+      - notExists:
           path: data.FASTMOCK_CAPTURE_MAX_BYTES
-          value: "268435456"
       - notExists:
           path: data.FASTMOCK_CAPTURE_MAX_SPACE_BYTES
       - notExists:

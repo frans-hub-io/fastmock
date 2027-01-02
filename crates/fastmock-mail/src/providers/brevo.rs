@@ -231,7 +231,7 @@ pub fn parse(req: &Request<'_>) -> Result<Parsed, Fail> {
     let shared = body.html_content.as_ref().map_or(0, String::len)
         + body.text_content.as_ref().map_or(0, String::len)
         + attachments.iter().map(|a| a.data.len()).sum::<usize>();
-    let mut fan = Fanout::new(shared, base_versions.len())?;
+    let mut fan = Fanout::new(shared, base_versions.len(), req.room)?;
     let scheduled = body.scheduled_at.is_some();
     let mut items = Vec::with_capacity(base_versions.len());
     for v in base_versions {
@@ -396,6 +396,7 @@ mod tests {
             body: &bytes,
             form: &[],
             max_bytes: 1 << 20,
+            room: None,
         })
     }
 

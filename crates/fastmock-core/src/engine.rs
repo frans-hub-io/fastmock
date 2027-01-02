@@ -49,8 +49,8 @@ pub const COUNTER_PREFIX: &str = "stub:";
 const COUNTER_TTL: Duration = Duration::from_secs(30 * 24 * 3600);
 const FILE_CACHE_TTL: Duration = Duration::from_secs(2);
 const FILE_CACHE_MAX_ENTRIES: usize = 256;
+/// Default of [`Engine::with_file_cache`].
 const FILE_CACHE_MAX_BYTES: usize = 64 * 1024 * 1024;
-const FILE_CACHE_MAX_ENTRY: usize = 16 * 1024 * 1024;
 const SETTINGS_TTL: Duration = Duration::from_secs(2);
 
 #[derive(Debug, thiserror::Error)]
@@ -226,6 +226,7 @@ pub struct Engine {
     revision: AtomicI64,
     reload_lock: tokio::sync::Mutex<()>,
     files: std::sync::Mutex<FileCache>,
+    files_max: usize,
     settings: RwLock<(Instant, Arc<GlobalSettings>)>,
     ownership: RwLock<Arc<crate::ownership::Ownership>>,
     /// Some loaded stub matches MCP calls (`request.mcp`), so paths may serve mocked MCP servers.
@@ -267,6 +268,7 @@ impl Engine {
             revision: AtomicI64::new(i64::MIN),
             reload_lock: tokio::sync::Mutex::new(()),
             files: std::sync::Mutex::new(HashMap::new()),
+            files_max: FILE_CACHE_MAX_BYTES,
             settings: RwLock::new((
                 Instant::now() - SETTINGS_TTL * 2,
                 Arc::new(GlobalSettings::default()),
@@ -274,6 +276,12 @@ impl Engine {
             ownership: RwLock::new(Arc::default()),
             has_mcp: std::sync::atomic::AtomicBool::new(false),
         }
+    }
+
+    /// Keeps at most `bytes` of response files for reuse, and a quarter of it per file.
+    pub fn with_file_cache(mut self, bytes: usize) -> Self {
+        self.files_max = bytes;
+        self
     }
 
     pub fn templates(&self) -> &Arc<Templates> {
@@ -700,8 +708,8 @@ impl Engine {
             .filter_map(|(_, f)| f.as_ref().map(|f| f.bytes.len()))
             .sum();
         let size = loaded.as_ref().map(|f| f.bytes.len()).unwrap_or(0);
-        if size <= FILE_CACHE_MAX_ENTRY {
-            if cache.len() >= FILE_CACHE_MAX_ENTRIES || cached + size > FILE_CACHE_MAX_BYTES {
+        if size <= self.files_max / 4 {
+            if cache.len() >= FILE_CACHE_MAX_ENTRIES || cached + size > self.files_max {
                 cache.clear();
             }
             cache.insert(cache_key, (Instant::now(), loaded.clone()));

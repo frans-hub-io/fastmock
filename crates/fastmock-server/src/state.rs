@@ -49,8 +49,9 @@ pub struct AppState {
     pub grpc: Arc<crate::grpc::Registry>,
     /// Upstream TLS settings and the call budget of gRPC proxying.
     pub grpc_proxy: Arc<crate::grpc_proxy::GrpcProxy>,
-    pub body_budget: Arc<tokio::sync::Semaphore>,
-    pub journal_tx: tokio::sync::mpsc::Sender<fastmock_core::JournalEntry>,
+    /// Memory for the data of open requests, calls and sessions.
+    pub budget: fastmock_core::budget::Budget,
+    pub journal_queue: Arc<JournalQueue>,
     pub scans: Arc<tokio::sync::Semaphore>,
     pub tokens: Arc<crate::tokens::TokenService>,
     pub oidc: Option<Arc<crate::oidc::Oidc>>,
@@ -60,6 +61,37 @@ pub struct AppState {
     pub mail_chaos: Option<Arc<fastmock_mail::chaos::MailChaos>>,
     /// Seals mail webhook secrets at rest; present with the mail module.
     pub mail_sealer: Option<Arc<crate::mail_webhook_secrets::Sealer>>,
+}
+
+/// A free place in the journal's write queue.
+pub type JournalSlot = tokio::sync::mpsc::OwnedPermit<fastmock_core::JournalEntry>;
+
+/// Journal entries waiting to be written.
+pub struct JournalQueue {
+    pub tx: tokio::sync::mpsc::Sender<fastmock_core::JournalEntry>,
+    /// Bytes of these entries.
+    pub bytes: Arc<crate::limits::QueueBytes>,
+}
+
+impl AppState {
+    /// A place for a journal entry, or `None` (counted) when the write queue is full.
+    pub fn journal_slot(&self) -> Option<JournalSlot> {
+        let slot = self.journal_queue.tx.clone().try_reserve_owned().ok();
+        if slot.is_none() {
+            metrics::counter!("fastmock_journal_dropped_total").increment(1);
+        }
+        slot
+    }
+
+    /// Queues an entry for writing, unless the entries waiting already hold too much.
+    pub fn journal(&self, slot: JournalSlot, mut entry: fastmock_core::JournalEntry) {
+        entry.bound_headers();
+        if self.journal_queue.bytes.take(entry.weight()) {
+            slot.send(entry);
+        } else {
+            metrics::counter!("fastmock_journal_dropped_total").increment(1);
+        }
+    }
 }
 
 /// The secrets stubs may sign callbacks with: those in `FASTMOCK_STUB_SECRETS`, bound to spaces by the

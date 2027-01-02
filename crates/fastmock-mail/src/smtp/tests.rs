@@ -2,6 +2,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use async_trait::async_trait;
+use fastmock_core::budget::{Budget, BudgetLimits};
 use fastmock_core::mail::{
     LocalMailEvents, MailMessage, MailQuery, MemoryMailStore, TranscriptDirection,
 };
@@ -94,23 +95,26 @@ impl Fixture {
         let mut domains = MailDomains::default();
         domains.add("billing", "billing.example.test");
         domains.add("crm", "crm.example.test");
-        let svc = MailService::new(
+        let mut svc = MailService::new(
             Arc::new(self.cfg.clone()),
             Arc::new(MemoryMailStore::new(100)),
             Arc::new(LocalMailEvents::new(16)),
             domains,
             ["billing", "crm", "ops"].map(String::from).into(),
         );
+        if let Some(b) = self.data_budget {
+            svc = svc.with_budget(Budget::new(BudgetLimits {
+                wait: Duration::from_millis(100),
+                ..BudgetLimits::new(b, b).single_lane()
+            }));
+        }
         let srv = SmtpServer::new(
             Arc::new(svc),
             self.tls.as_ref().map(|t| t.server.clone()),
             self.tokens.clone(),
             self.chaos.clone(),
         );
-        Arc::new(match self.data_budget {
-            Some(b) => srv.with_data_budget(b),
-            None => srv,
-        })
+        Arc::new(srv)
     }
 }
 

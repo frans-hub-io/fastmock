@@ -240,6 +240,8 @@ pub struct Request<'a> {
     pub form: &'a [FormPart],
     /// The mail module's message size cap.
     pub max_bytes: usize,
+    /// Memory for messages that repeat content per recipient; `None` for no limit but the call's own.
+    pub room: Option<&'a build::Room>,
 }
 
 /// One message to store.
@@ -543,6 +545,7 @@ mod tests {
                     body: b"",
                     form: &[],
                     max_bytes: 1 << 20,
+                    room: None,
                 },
             )
         };

@@ -436,6 +436,16 @@
         },
         "scanConcurrency": {
           "type": "integer"
+        },
+        "maxBytes": {
+          "type": [
+            "integer",
+            "string",
+            "null"
+          ],
+          "pattern": "^$",
+          "minimum": 0,
+          "description": "Size of the journal: in memory mode of all spaces, with PostgreSQL of each space; empty for the default."
         }
       },
       "additionalProperties": false
@@ -447,7 +457,14 @@
           "type": "integer"
         },
         "maxInflightBodyBytes": {
-          "type": "integer"
+          "type": [
+            "integer",
+            "string",
+            "null"
+          ],
+          "pattern": "^$",
+          "minimum": 1048576,
+          "description": "Memory for the data of open requests, calls and sessions; empty derives it from the memory limit."
         },
         "maxDelay": {
           "type": "string",
@@ -459,6 +476,49 @@
         "headerReadTimeout": {
           "type": "string",
           "pattern": "^[0-9]+(ms|s|m|h|d)?$"
+        },
+        "maxConnections": {
+          "type": [
+            "integer",
+            "string",
+            "null"
+          ],
+          "pattern": "^$",
+          "minimum": 1,
+          "description": "Connections of the mock port; empty derives it from the memory limit."
+        },
+        "maxConnectionsPerIp": {
+          "type": [
+            "integer",
+            "string",
+            "null"
+          ],
+          "pattern": "^$",
+          "minimum": 1,
+          "description": "Connections of one client address; empty is half of maxConnections."
+        },
+        "maxHeaderBytes": {
+          "type": "integer",
+          "minimum": 8192,
+          "maximum": 1048576
+        },
+        "proxyCidrs": {
+          "type": "array",
+          "description": "Addresses of proxies and load balancers in front; limits per client address do not apply to them.",
+          "items": {
+            "type": "string",
+            "pattern": "^[0-9a-fA-F.:]+/[0-9]{1,3}$"
+          }
+        }
+      },
+      "additionalProperties": false
+    },
+    "grpc": {
+      "type": "object",
+      "properties": {
+        "reflection": {
+          "type": "boolean",
+          "description": "gRPC server reflection on the mock port."
         }
       },
       "additionalProperties": false
@@ -861,10 +921,14 @@
                   "maximum": 16777216
                 },
                 "maxBytes": {
-                  "type": "integer",
-                  "description": "Bytes of stored messages in all; the oldest are dropped beyond it.",
+                  "type": [
+                    "integer",
+                    "string",
+                    "null"
+                  ],
+                  "pattern": "^$",
                   "minimum": 1048576,
-                  "maximum": 1099511627776
+                  "description": "Bytes of stored messages in all; empty is 256 MiB with PostgreSQL and derived from the memory limit in memory mode."
                 },
                 "maxSpaceBytes": {
                   "type": "integer",
@@ -1118,6 +1182,16 @@
             "imapIdleTimeout": {
               "type": "string",
               "pattern": "^[0-9]+(ms|s|m|h|d)?$"
+            },
+            "memoryBytes": {
+              "type": [
+                "integer",
+                "string",
+                "null"
+              ],
+              "pattern": "^$",
+              "minimum": 1048576,
+              "description": "Memory for the mail of all spaces in memory mode; empty derives it from the memory limit."
             }
           },
           "additionalProperties": false

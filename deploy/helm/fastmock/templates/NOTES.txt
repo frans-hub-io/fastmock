@@ -20,3 +20,11 @@ SMTP accepts any credentials; set mail.requireAuth=true to check them.
 Provider APIs answer under /__mail/<provider>/ on the mock port; read messages with
 GET /__admin/mail/messages on the admin API.
 {{- end }}
+{{- if not .Values.networkPolicy.enabled }}
+
+Every pod of the cluster can reach the mock and admin ports. Set networkPolicy.enabled=true, with
+networkPolicy.dataFrom and networkPolicy.adminFrom, to allow only the clients you name.
+{{- else if not .Values.networkPolicy.dataFrom }}
+
+The mock port is open to every peer; name its clients in networkPolicy.dataFrom to restrict it.
+{{- end }}

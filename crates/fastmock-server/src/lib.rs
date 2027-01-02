@@ -8,6 +8,7 @@ pub mod brokers;
 pub mod capture;
 pub mod cli;
 pub mod config;
+pub mod conn;
 pub mod contract;
 pub mod dataplane;
 pub mod extras;
@@ -18,6 +19,7 @@ pub mod grpc_proxy;
 pub mod grpc_reflection;
 pub mod imports;
 pub mod journal_api;
+pub mod limits;
 pub mod mail_api;
 pub mod mail_chaos_api;
 pub mod mail_listeners;
@@ -96,6 +98,7 @@ async fn shutdown_signal(tx: watch::Sender<bool>, ready: Arc<AtomicBool>, delay:
 async fn journal_writer(
     journal: Arc<dyn fastmock_core::JournalStore>,
     mut rx: tokio::sync::mpsc::Receiver<fastmock_core::JournalEntry>,
+    queued: Arc<limits::QueueBytes>,
 ) {
     let mut batch = Vec::with_capacity(500);
     while rx.recv_many(&mut batch, 500).await > 0 {
@@ -104,6 +107,7 @@ async fn journal_writer(
             metrics::counter!("fastmock_journal_write_errors_total").increment(batch.len() as u64);
             tracing::error!(error = %e, entries = batch.len(), "journal write failed");
         }
+        queued.give(batch.iter().map(|e| e.weight()).sum());
         batch.clear();
     }
 }
@@ -123,7 +127,15 @@ pub async fn build(
 ) -> anyhow::Result<(AppState, Router, Router, Arc<outbox::EgressPolicy>)> {
     let cfg = Arc::new(cfg);
     let (stores, pg): (Stores, Option<fastmock_store::PgStore>) = match &cfg.storage {
-        StorageKind::Memory => (memory_stores(100_000), None),
+        StorageKind::Memory => {
+            let journal = fastmock_core::memory::MemoryJournal::new(100_000)
+                .with_max_bytes(cfg.limits.journal_bytes as usize);
+            let stores = Stores {
+                journal: Arc::new(journal),
+                ..memory_stores(1)
+            };
+            (stores, None)
+        }
         StorageKind::Postgres {
             database_url,
             valkey_url,
@@ -162,14 +174,18 @@ pub async fn build(
         cfg.stub_secrets.clone(),
         &access,
     ));
-    let engine = Arc::new(Engine::new(
-        stores.clone(),
-        templates.clone(),
-        stub_secrets.clone(),
-    ));
+    let engine = Arc::new(
+        Engine::new(stores.clone(), templates.clone(), stub_secrets.clone())
+            .with_file_cache(cfg.limits.file_cache_bytes),
+    );
     engine.reload().await?;
     engine.set_ownership(access.ownership());
-    let mail = mail_setup::build(&cfg, &access, pg.as_ref()).await?;
+    let budget = limits::budget(
+        cfg.max_inflight_body_bytes,
+        cfg.max_body_bytes,
+        cfg.mail.as_ref().map(|m| m.max_message_bytes),
+    );
+    let mail = mail_setup::build(&cfg, &access, pg.as_ref(), &budget).await?;
     let capture = capture::build(&cfg, &access, pg.as_ref())?;
     let problems = spaces::ownership_problems(&access, engine.snapshot().iter().map(|c| &c.stub));
     for p in problems.iter().take(50) {
@@ -262,7 +278,12 @@ pub async fn build(
     };
     let kafka = Arc::new(extras::KafkaHub::new(&cfg)?);
     let (journal_tx, journal_rx) = tokio::sync::mpsc::channel(cfg.journal_queue);
-    tokio::spawn(journal_writer(stores.journal.clone(), journal_rx));
+    let journal_queued = Arc::new(limits::QueueBytes::new(cfg.limits.journal_queue_bytes));
+    tokio::spawn(journal_writer(
+        stores.journal.clone(),
+        journal_rx,
+        journal_queued.clone(),
+    ));
     let app = AppState {
         cfg: cfg.clone(),
         stores: stores.clone(),
@@ -284,10 +305,11 @@ pub async fn build(
         capture,
         grpc: Arc::new(grpc::Registry::default()),
         grpc_proxy: Arc::new(grpc_proxy::GrpcProxy::new(&cfg)?),
-        body_budget: Arc::new(tokio::sync::Semaphore::new(
-            (cfg.max_inflight_body_bytes / 1024).max(1),
-        )),
-        journal_tx,
+        budget,
+        journal_queue: Arc::new(state::JournalQueue {
+            tx: journal_tx,
+            bytes: journal_queued,
+        }),
         scans: Arc::new(tokio::sync::Semaphore::new(cfg.journal_scan_concurrency)),
         tokens: Arc::new(tokens::TokenService::new(token_store, cfg.token_cache_ttl)),
         oidc,
@@ -356,6 +378,14 @@ pub async fn maintenance(app: AppState, mut shutdown: watch::Receiver<bool>) {
                 Ok(n) if n > 0 => tracing::info!(deleted = n, "journal retention applied"),
                 Ok(_) => {}
                 Err(e) => tracing::error!(error = %e, "journal retention failed"),
+            }
+            if app.cfg.limits.journal_bytes > 0 {
+                let max = app.cfg.limits.journal_bytes;
+                match app.stores.journal.purge_over(max).await {
+                    Ok(n) if n > 0 => tracing::info!(deleted = n, "journal size limit applied"),
+                    Ok(_) => {}
+                    Err(e) => tracing::error!(error = %e, "journal size limit failed"),
+                }
             }
             let cutoff = Utc::now()
                 - chrono::Duration::from_std(app.cfg.callback_retention).unwrap_or_default();
@@ -460,17 +490,34 @@ pub async fn serve() -> anyhow::Result<()> {
     let hrt = app.cfg.header_read_timeout;
     let drain = Duration::from_secs(20);
     let mail_listeners = mail_listeners::start(&app, rx.clone()).await?;
+    let l = &app.cfg.limits;
+    let listener = |name, max, per_ip, streams| tls::ListenOptions {
+        header_read_timeout: hrt,
+        drain,
+        max_concurrent_streams: streams,
+        bounds: Some(tls::Bounds {
+            connections: limits::ConnectionLimits::new(
+                "fastmock_connections",
+                name,
+                max,
+                per_ip,
+                l.proxy_cidrs.clone(),
+            ),
+            budget: app.budget.clone(),
+            limits: l.clone(),
+        }),
+    };
+    let streams = app.cfg.http2_max_concurrent_streams;
+    let data_opts = listener("data", l.connections, l.connections_per_ip, streams);
+    let admin_opts = listener(
+        "admin",
+        l.admin_connections,
+        l.admin_connections_per_ip,
+        tls::DEFAULT_HTTP2_MAX_CONCURRENT_STREAMS,
+    );
     tokio::join!(
-        tls::serve_with_streams(
-            data_listener,
-            data,
-            tls_cfg,
-            rx.clone(),
-            hrt,
-            drain,
-            app.cfg.http2_max_concurrent_streams,
-        ),
-        tls::serve(admin_listener, admin, None, rx.clone(), hrt, drain),
+        tls::serve_with(data_listener, data, tls_cfg, rx.clone(), data_opts),
+        tls::serve_with(admin_listener, admin, None, rx.clone(), admin_opts),
         async {
             if let Some(m) = mail_listeners {
                 m.wait().await;

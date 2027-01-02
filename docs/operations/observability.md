@@ -63,10 +63,12 @@ avoid generating thousands of uniquely named stubs per run.
 | `fastmock_grpc_streams_active` | gauge | | gRPC calls sending their response. |
 | `fastmock_grpc_stream_limits_total` | counter | `limit` (`message_bytes`, `messages`, `stream_bytes`, `idle`, `duration`) | gRPC calls ended by a limit. |
 | `fastmock_grpc_reflection_calls_total` | counter | | gRPC server reflection streams. |
+| `fastmock_connections` | gauge | `listener` (`data`, `admin`) | Open connections. |
+| `fastmock_connections_refused_total` | counter | `reason` (`connections`, `connections_per_ip`) | Connections refused because a limit was reached. |
 | `fastmock_ws_connections` | gauge | | Open WebSocket sessions. |
 | `fastmock_ws_sessions_total` | counter | `stub` | WebSocket sessions started. |
 | `fastmock_ws_messages_total` | counter | `direction` (`in`, `out`), `result` (`received`, `sent`, `template_error`) | WebSocket messages. |
-| `fastmock_ws_rejected_total` | counter | `reason` (`handshake`, `connections`, `invalid`, `upgrade`) | Refused WebSocket upgrades. |
+| `fastmock_ws_rejected_total` | counter | `reason` (`handshake`, `connections`, `invalid`, `upgrade`, `busy`, `body_too_large`) | Refused WebSocket upgrades. |
 | `fastmock_tls_handshake_failures_total` | counter | | Failed or timed-out TLS handshakes on the data port (including rejected client certificates). |
 | `fastmock_accept_errors_total` | counter | | Failed `accept()` calls (for example file descriptor exhaustion). |
 | `fastmock_panics_total` | counter | | Request handlers that panicked and were answered with 500. |
@@ -134,7 +136,7 @@ Present only with `FASTMOCK_MAIL_ENABLED=true` ([Mail](../guide/mail.md)).
 
 | Metric | Type | Labels | Meaning |
 |---|---|---|---|
-| `fastmock_journal_dropped_total` | counter | | Journal entries dropped because the write queue was full. |
+| `fastmock_journal_dropped_total` | counter | | Journal entries dropped because the write queue was full (entries or bytes). |
 | `fastmock_journal_write_errors_total` | counter | | Journal entries that could not be written. |
 | `fastmock_journal_batch_size` | summary | | Entries per journal write. |
 | `fastmock_store_errors_total` | counter | `store` (`stubs`, `outbox`, `audit`, `chaos`, `settings`, `services`, `asyncmocks`, `asyncmock_lease`, `contract_runs`, `tokens`, `sessions`, `mail`) | Storage operations that failed in background work (`tokens`: managed token lookups, last-use updates and counts; `sessions`: reading, writing or deleting OIDC sessions and pending sign-ins in the hot store; `mail`: reading the mail storage usage). |

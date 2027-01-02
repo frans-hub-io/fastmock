@@ -20,6 +20,7 @@ use axum::http::request::Parts;
 use axum::http::{HeaderMap, HeaderName, HeaderValue, StatusCode};
 use axum::response::Response;
 use bytes::Bytes;
+use fastmock_core::budget::{Client, Hold};
 use fastmock_core::grpc_model::{
     GrpcCode, GrpcMessage, GrpcReplyRule, GrpcResponseDef, GrpcStatus, MAX_GRPC_MESSAGE_BYTES,
     MAX_GRPC_MESSAGES, MAX_GRPC_RULE_MESSAGES, MAX_GRPC_RULES, code_name,
@@ -32,7 +33,7 @@ use hyper::body::Frame;
 use hyper_util::rt::{TokioExecutor, TokioIo, TokioTimer};
 use prost_reflect::MethodDescriptor;
 use serde_json::Value;
-use tokio::sync::{OwnedSemaphorePermit, Semaphore, mpsc, oneshot};
+use tokio::sync::{Semaphore, mpsc, oneshot};
 use tokio::time::Instant;
 use tracing::Instrument;
 use uuid::Uuid;
@@ -460,7 +461,7 @@ pub(crate) struct ProxyCall {
     pub incoming: Incoming,
     /// The request messages read so far, decompressed.
     pub raw: Vec<Bytes>,
-    pub held: Vec<OwnedSemaphorePermit>,
+    pub held: Hold,
     /// The request as JSON (the message, or the array of a client stream), for the recorded stub.
     pub request_body: Bytes,
 }
@@ -482,30 +483,33 @@ struct Transcript {
 const CHANNEL: usize = 2;
 
 /// The in-flight bytes of one direction of a proxied call, charged to `FASTMOCK_MAX_INFLIGHT_BODY_BYTES`:
-/// each message is charged twice (the frame and its decoded copy) and stays charged while it may still be
-/// queued.
+/// each message is charged twice while it is handled (the frame and its decoded copy), then once while it
+/// may still be queued.
 struct InFlight {
-    budget: Arc<Semaphore>,
-    held: std::collections::VecDeque<OwnedSemaphorePermit>,
+    client: Client,
+    held: std::collections::VecDeque<Hold>,
 }
 
 impl InFlight {
-    fn new(budget: Arc<Semaphore>) -> Self {
+    fn new(client: Client) -> Self {
         Self {
-            budget,
+            client,
             held: Default::default(),
         }
     }
 
     /// `false` when the budget is used up.
-    fn charge(&mut self, bytes: usize) -> bool {
-        let permits = (bytes.saturating_mul(2) / 1024 + 1).min(u32::MAX as usize) as u32;
-        match self.budget.clone().try_acquire_many_owned(permits) {
-            Ok(p) => {
-                self.held.push_back(p);
-                while self.held.len() > CHANNEL + 1 {
-                    self.held.pop_front();
-                }
+    async fn charge(&mut self, bytes: usize) -> bool {
+        while self.held.len() > CHANNEL {
+            self.held.pop_front();
+        }
+        if let Some(h) = self.held.back_mut() {
+            let frame = h.bytes() / 2;
+            let _ = h.try_set(frame);
+        }
+        match self.client.hold(bytes.saturating_mul(2) + 1024).await {
+            Ok(h) => {
+                self.held.push_back(h);
                 true
             }
             Err(_) => {
@@ -850,6 +854,7 @@ pub(crate) async fn forward(app: &AppState, c: ProxyCall) -> Response {
     let client_gzip = incoming.encoding == Some(Encoding::Gzip)
         && Encoding::accepted_by_client(&parts.headers, Encoding::Gzip);
     let deadline = incoming.deadline;
+    let client = incoming.client().clone();
     let client_failure: Arc<Mutex<Option<Failure>>> = Arc::new(Mutex::new(None));
     let write_wait = app.cfg.grpc_stream_idle_timeout;
     let decode_limit = if rec.is_some() {
@@ -862,7 +867,7 @@ pub(crate) async fn forward(app: &AppState, c: ProxyCall) -> Response {
         let log = log.clone();
         let method = method.clone();
         let client_failure = client_failure.clone();
-        let mut inflight = InFlight::new(app.body_budget.clone());
+        let mut inflight = InFlight::new(incoming.client().clone());
         tokio::spawn(
             async move {
                 let _held = held;
@@ -885,7 +890,7 @@ pub(crate) async fn forward(app: &AppState, c: ProxyCall) -> Response {
                         Ok(Some(p)) => {
                             metrics::counter!("fastmock_grpc_stream_messages_total", "direction" => "in", "kind" => kind.label())
                                 .increment(1);
-                            if !inflight.charge(p.len()) {
+                            if !inflight.charge(p.len()).await {
                                 let f = Failure {
                                     code: 8,
                                     message: "server busy: too many large messages in flight".into(),
@@ -1038,8 +1043,8 @@ pub(crate) async fn forward(app: &AppState, c: ProxyCall) -> Response {
         sent: 0,
         write_timeout: write_wait,
     };
-    let mut inflight = InFlight::new(app.body_budget.clone());
-    let mut upstream = Incoming::upstream(app, Body::new(rbody), up_encoding, deadline);
+    let mut inflight = InFlight::new(client.clone());
+    let mut upstream = Incoming::upstream(app, &client, Body::new(rbody), up_encoding, deadline);
     let app = app.clone();
     let request_headers = parts.headers;
     let response_headers = rparts.headers;
@@ -1056,7 +1061,7 @@ pub(crate) async fn forward(app: &AppState, c: ProxyCall) -> Response {
                 loop {
                     match upstream.next().await {
                         Ok(Some(p)) => {
-                            if !inflight.charge(p.len()) {
+                            if !inflight.charge(p.len()).await {
                                 failed = true;
                                 outcome = Some(Outcome::status(
                                     8,

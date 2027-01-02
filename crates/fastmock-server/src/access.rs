@@ -708,6 +708,7 @@ impl AccessConfig {
                 bindings: vec![],
             }
         } else {
+            fastmock_core::yaml::from_str_bounded(text, Default::default())?;
             serde_yaml_ng::from_str(text).map_err(|e| anyhow::anyhow!("{e}"))?
         };
         let mut cfg = AccessConfig::default();

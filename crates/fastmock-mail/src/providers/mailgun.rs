@@ -286,7 +286,7 @@ pub fn parse(req: &Request<'_>, domain: &str, mime: bool) -> Result<Parsed, Fail
             let shared = text.as_ref().map_or(0, String::len)
                 + html.as_ref().map_or(0, String::len)
                 + attachments.iter().map(|a| a.data.len()).sum::<usize>();
-            let mut fan = Fanout::new(shared, to.len())?;
+            let mut fan = Fanout::new(shared, to.len(), req.room)?;
             let lower: Map<String, Value> = vars
                 .iter()
                 .map(|(k, v)| (k.to_ascii_lowercase(), v.clone()))
@@ -413,6 +413,7 @@ mod tests {
             body: b"",
             form,
             max_bytes: 1 << 20,
+            room: None,
         }
     }
 

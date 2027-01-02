@@ -1,6 +1,6 @@
-ARG NODE_IMAGE=docker.io/library/node:22.23.5-alpine3.24
-ARG RUST_IMAGE=docker.io/library/rust:1.100.0-slim-trixie
-ARG RUNTIME_IMAGE=gcr.io/distroless/static-debian13:nonroot
+ARG NODE_IMAGE=docker.io/library/node:22.23.5-alpine3.24@sha256:1314fb30ec37592d5845e5a160d522c0e680972aa534549940b8d73bde88481a
+ARG RUST_IMAGE=docker.io/library/rust:1.100.0-slim-trixie@sha256:24516ae4487ab804e3db145c93f7240e58e225587ab9b7c62ea31a218727bf67
+ARG RUNTIME_IMAGE=gcr.io/distroless/static-debian13:nonroot@sha256:8ce6dd87e9823c5b48dcfb2c8604714ccb351ce59607327bcc4957448da279b5
 
 FROM --platform=$BUILDPLATFORM ${NODE_IMAGE} AS ui
 ENV SCARF_ANALYTICS=false \

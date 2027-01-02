@@ -1,7 +1,7 @@
 use std::collections::{BTreeMap, HashMap};
 use std::path::PathBuf;
 use std::str::FromStr;
-use std::sync::LazyLock;
+use std::sync::{Arc, LazyLock, Mutex};
 use std::time::Duration;
 
 use async_trait::async_trait;
@@ -309,7 +309,19 @@ async fn drop_invalid_pending_indexes(
 #[derive(Clone)]
 pub struct PgStore {
     pool: PgPool,
+    /// Bytes this process wrote to the journal of each space since the size of that space was last
+    /// checked; no entry before the first check.
+    journal_growth: Arc<Mutex<HashMap<Option<String>, Growth>>>,
 }
+
+#[derive(Clone, Copy, Default)]
+struct Growth {
+    bytes: u64,
+    checked: bool,
+}
+
+/// What a journal row takes beside its texts: the tuple and its index entries.
+const JOURNAL_ROW_BYTES: i64 = 300;
 
 impl PgStore {
     pub async fn connect(url: &str, max_connections: u32) -> anyhow::Result<Self> {
@@ -335,7 +347,67 @@ impl PgStore {
                     None => anyhow::Error::from(e),
                 }
             })?;
-        Ok(Self { pool })
+        Ok(Self {
+            pool,
+            journal_growth: Default::default(),
+        })
+    }
+
+    fn journal_written(&self, entries: &[JournalEntry]) {
+        let mut growth = self
+            .journal_growth
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        for e in entries {
+            let bytes = e.weight() as u64;
+            match growth.get_mut(&e.space) {
+                Some(g) => g.bytes += bytes,
+                None => {
+                    growth.insert(
+                        e.space.clone(),
+                        Growth {
+                            bytes,
+                            checked: false,
+                        },
+                    );
+                }
+            }
+        }
+    }
+
+    /// Deletes the oldest journal entries of one space beyond `max_bytes`.
+    async fn trim_journal(&self, space: &Option<String>, max_bytes: u64) -> StoreResult<u64> {
+        let area = match space {
+            Some(_) => "space = $1",
+            None => "space is null and $1::text is null",
+        };
+        let last: Option<i64> = sqlx::query_scalar(AssertSqlSafe(format!(
+            "select id from (select id, sum({JOURNAL_ROW_BYTES} + pg_column_size(path) + pg_column_size(query)
+                + pg_column_size(headers) + pg_column_size(body) + pg_column_size(response_body)
+                + coalesce(pg_column_size(grpc), 0)) over (order by id desc rows unbounded preceding) as total
+             from fm_journal where {area}) s where total > $2 order by id desc limit 1"
+        )))
+        .bind(space)
+        .bind(i64::try_from(max_bytes).unwrap_or(i64::MAX))
+        .fetch_optional(&self.pool)
+        .await?;
+        let Some(last) = last else { return Ok(0) };
+        let mut deleted = 0;
+        loop {
+            let n = sqlx::query(AssertSqlSafe(format!(
+                "delete from fm_journal where id in
+                 (select id from fm_journal where {area} and id <= $2 order by id desc limit 10000)"
+            )))
+            .bind(space)
+            .bind(last)
+            .execute(&self.pool)
+            .await?
+            .rows_affected();
+            deleted += n;
+            if n == 0 {
+                return Ok(deleted);
+            }
+        }
     }
 
     /// Applies pending migrations under the migration lock and returns the ones this call applied, each
@@ -755,6 +827,7 @@ impl JournalStore for PgStore {
                     .push_bind(fault);
             });
             qb.build().execute(&self.pool).await?;
+            self.journal_written(chunk);
         }
         Ok(())
     }
@@ -783,6 +856,7 @@ impl JournalStore for PgStore {
         .bind(e.fault.as_ref().map(serde_json::to_value).transpose()?)
         .fetch_one(&self.pool)
         .await?;
+        self.journal_written(std::slice::from_ref(e));
         Ok(id)
     }
 
@@ -814,6 +888,33 @@ impl JournalStore for PgStore {
             .await?
             .rows_affected())
     }
+
+    /// Reads the sizes of a space only after this process wrote a sixteenth of `max_bytes` to it, and
+    /// once after the start.
+    async fn purge_over(&self, max_bytes: u64) -> StoreResult<u64> {
+        let due: Vec<(Option<String>, u64)> = self
+            .journal_growth
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .iter()
+            .filter(|(_, g)| !g.checked || g.bytes > max_bytes / 16)
+            .map(|(s, g)| (s.clone(), g.bytes))
+            .collect();
+        let mut deleted = 0;
+        for (space, seen) in due {
+            deleted += self.trim_journal(&space, max_bytes).await?;
+            let mut growth = self
+                .journal_growth
+                .lock()
+                .unwrap_or_else(|e| e.into_inner());
+            if let Some(g) = growth.get_mut(&space) {
+                g.bytes = g.bytes.saturating_sub(seen);
+                g.checked = true;
+            }
+        }
+        Ok(deleted)
+    }
+
     async fn get(&self, id: i64) -> StoreResult<Option<JournalEntry>> {
         let row = sqlx::query(AssertSqlSafe(format!(
             "select {JOURNAL_COLUMNS} from fm_journal where id = $1"

@@ -149,7 +149,7 @@ one that does.
 | What | `memory` | `postgres` (PostgreSQL + Valkey) |
 |---|---|---|
 | stubs | process | PostgreSQL `fm_stubs`, change notifications via `LISTEN/NOTIFY` |
-| request journal | process, latest 100,000 entries | PostgreSQL `fm_journal` |
+| request journal | process, latest 100,000 entries within `FASTMOCK_JOURNAL_MAX_BYTES` | PostgreSQL `fm_journal` |
 | callbacks outbox | process | PostgreSQL `fm_outbox` |
 | audit log | process | PostgreSQL `fm_audit` (kept 90 days) |
 | imported documents, gRPC descriptors, plugin data | process | PostgreSQL `fm_data` |

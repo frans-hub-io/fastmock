@@ -832,7 +832,7 @@ fn parse_value(text: &str) -> anyhow::Result<Value> {
     if text.trim_start().starts_with('{') {
         return Ok(serde_json::from_str(text)?);
     }
-    crate::yaml::from_str_bounded(text, crate::yaml::MAX_YAML_VALUES)
+    crate::yaml::from_str_bounded(text, crate::yaml::Bounds::default())
 }
 
 pub fn detect(text: &str) -> Option<&'static str> {

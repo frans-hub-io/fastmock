@@ -39,6 +39,9 @@ type Location = (String, String, u32);
 struct State {
     areas: HashMap<Area, BTreeMap<Key, MailMessage>>,
     index: HashMap<Uuid, (Area, DateTime<Utc>)>,
+    /// What the messages take in memory, in all and per area.
+    weight: usize,
+    weights: HashMap<Area, usize>,
     /// Raw bytes per area.
     bytes: HashMap<Area, u64>,
     /// Folder entries of each message, so removing a message does not walk every mailbox.
@@ -125,6 +128,11 @@ impl State {
             && let Some(b) = self.bytes.get_mut(&area)
         {
             *b = b.saturating_sub(m.raw.len() as u64);
+            let n = weight(&m);
+            self.weight = self.weight.saturating_sub(n);
+            if let Some(w) = self.weights.get_mut(&area) {
+                *w = w.saturating_sub(n);
+            }
         }
         for (address, folder, uid) in self.locations.remove(&id).unwrap_or_default() {
             if let Some(f) = self
@@ -172,6 +180,16 @@ impl State {
         over.then(|| map.keys().next().map(|(_, id)| *id)).flatten()
     }
 
+    /// The oldest message of the area that takes the most memory while all take more than `max`.
+    fn heaviest(&self, max: usize) -> Option<Uuid> {
+        if self.weight <= max || self.index.len() < 2 {
+            return None;
+        }
+        let (area, _) = self.weights.iter().max_by_key(|(_, w)| **w)?;
+        let (_, id) = self.areas.get(area)?.keys().next()?;
+        Some(*id)
+    }
+
     /// Removes mailboxes without entries and without a password.
     fn drop_empty_mailboxes(&mut self) {
         let empty: Vec<(Area, String)> = self
@@ -217,14 +235,44 @@ impl State {
     }
 }
 
+/// Bytes a message takes in memory, with its places in the mailboxes.
+fn weight(m: &MailMessage) -> usize {
+    #[derive(Default)]
+    struct Count(usize);
+    impl std::io::Write for Count {
+        fn write(&mut self, b: &[u8]) -> std::io::Result<usize> {
+            self.0 += b.len();
+            Ok(b.len())
+        }
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+    let mut parts = Count::default();
+    let _ = serde_json::to_writer(
+        &mut parts,
+        &(&m.envelope, &m.summary, &m.labels, &m.provider_extras),
+    );
+    let transcript: usize = m.transcript.iter().map(|l| l.text.len() + 64).sum();
+    1024 + m.raw.len() + m.search_text.len() + transcript + 4 * parts.0
+}
+
 /// Mail kept in process memory; every area keeps at most `max_messages` messages and `max_bytes` raw
 /// bytes, dropping the oldest when a new one arrives, and at most `max_mailboxes` mailboxes.
 pub struct MemoryMailStore {
     state: Mutex<State>,
     limits: MailRetention,
+    max_total: usize,
 }
 
 impl MemoryMailStore {
+    /// Keeps at most `bytes` of memory for the mail of all areas: the area that takes the most loses its
+    /// oldest messages first.
+    pub fn with_max_total(mut self, bytes: usize) -> Self {
+        self.max_total = bytes;
+        self
+    }
+
     /// At most `max_per_area` messages per area, other limits at their defaults.
     pub fn new(max_per_area: usize) -> Self {
         Self::with_limits(MailRetention {
@@ -241,6 +289,7 @@ impl MemoryMailStore {
                 max_messages: limits.max_messages.max(1),
                 ..limits
             },
+            max_total: usize::MAX,
         }
     }
 
@@ -311,6 +360,9 @@ impl MailStore for MemoryMailStore {
             .or_default()
             .insert((msg.received_at, msg.id), msg.clone());
         *st.bytes.entry(area.clone()).or_default() += msg.raw.len() as u64;
+        let n = weight(msg);
+        st.weight += n;
+        *st.weights.entry(area.clone()).or_default() += n;
         for d in deliveries {
             if !st.has_mailbox(&area, &d.address)
                 && !st.mailbox_fits(&area, self.limits.max_mailboxes)
@@ -326,6 +378,9 @@ impl MailStore for MemoryMailStore {
             );
         }
         while let Some(id) = st.excess(&area, self.limits.max_messages, self.limits.max_bytes) {
+            st.remove(id);
+        }
+        while let Some(id) = st.heaviest(self.max_total) {
             st.remove(id);
         }
         Ok(())
@@ -676,6 +731,36 @@ mod tests {
         conformance::mailboxes(&MemoryMailStore::new(1000)).await;
         conformance::retention(&MemoryMailStore::new(1000)).await;
         conformance::growth(&MemoryMailStore::new(1000)).await;
+    }
+
+    #[tokio::test]
+    async fn all_areas_share_the_memory() {
+        let now = Utc::now();
+        let big = |space: &str, i: i64| {
+            let at = now + chrono::Duration::milliseconds(i);
+            let mut m = conformance::message(Some(space), at, &format!("{space}{i}"));
+            m.raw = bytes::Bytes::from(vec![b'x'; 10_000]);
+            m
+        };
+        let s = MemoryMailStore::new(1000).with_max_total(200_000);
+        for i in 0..3 {
+            s.insert(&big("quiet", i), &[]).await.unwrap();
+        }
+        for i in 0..50 {
+            s.insert(&big("busy", i), &[]).await.unwrap();
+        }
+        let st = s.lock();
+        assert!(st.weight <= 200_000 && st.weight > 150_000);
+        assert_eq!(
+            st.weight,
+            st.areas
+                .values()
+                .flat_map(|a| a.values())
+                .map(weight)
+                .sum::<usize>()
+        );
+        assert_eq!(st.areas[&Some("quiet".to_string())].len(), 3);
+        assert!(st.areas[&Some("busy".to_string())].len() > 5);
     }
 
     #[tokio::test]

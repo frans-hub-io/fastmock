@@ -4,6 +4,13 @@ use crate::crd::FastMockSpec;
 
 pub const ALLOW_MOUNT_LABEL: &str = "fastmock.franshub.io/allow-mount";
 
+/// On a Secret: the spec fields that may use it, separated by commas; absent means every field.
+pub const ALLOWED_FIELDS: &str = "fastmock.franshub.io/allowed-fields";
+
+/// On a Secret: the OIDC issuers its client secret may be sent to, separated by commas; absent means
+/// every issuer.
+pub const ALLOWED_ISSUERS: &str = "fastmock.franshub.io/allowed-issuers";
+
 const DENIED_ENV: &[&str] = &[
     "FASTMOCK_AUTH_DISABLED",
     "FASTMOCK_ADMIN_TOKENS",
@@ -181,7 +188,7 @@ pub fn referenced_secrets(spec: &FastMockSpec) -> Vec<(String, String)> {
         out.push(("imagePullSecrets".to_string(), s.clone()));
     }
     let mut seen = BTreeSet::new();
-    out.retain(|(_, name)| seen.insert(name.clone()));
+    out.retain(|r| seen.insert(r.clone()));
     out
 }
 
@@ -203,6 +210,32 @@ pub fn secret_allowed(labels: Option<&BTreeMap<String, String>>) -> bool {
     labels
         .and_then(|l| l.get(ALLOW_MOUNT_LABEL))
         .is_some_and(|v| v == "true")
+}
+
+/// Why the annotations of a labelled Secret do not allow `field` of `spec` to use it.
+pub fn use_problem(
+    annotations: Option<&BTreeMap<String, String>>,
+    field: &str,
+    spec: &FastMockSpec,
+) -> Option<String> {
+    let listed = |key: &str, wanted: &str| {
+        annotations.and_then(|a| a.get(key)).is_none_or(|v| {
+            v.split(',')
+                .any(|x| x.trim().trim_end_matches('/') == wanted.trim_end_matches('/'))
+        })
+    };
+    if !listed(ALLOWED_FIELDS, field) {
+        return Some(format!(
+            "its annotation {ALLOWED_FIELDS} does not list {field}"
+        ));
+    }
+    let issuer = spec.oidc.as_ref().map_or("", |o| o.issuer.trim());
+    if field == "oidc.clientSecretRef" && !listed(ALLOWED_ISSUERS, issuer) {
+        return Some(format!(
+            "its annotation {ALLOWED_ISSUERS} does not list {issuer}"
+        ));
+    }
+    None
 }
 
 #[cfg(test)]
@@ -419,7 +452,7 @@ mod tests {
             .collect();
         assert_eq!(
             names,
-            vec!["payments-secrets", "db", "tokens", "sso", "pull"]
+            vec!["payments-secrets", "db", "db", "tokens", "sso", "pull"]
         );
     }
 
@@ -442,6 +475,32 @@ mod tests {
         );
         spec.mail.as_mut().unwrap().enabled = false;
         assert!(referenced_secrets(&spec).is_empty());
+    }
+
+    #[test]
+    fn secrets_can_name_their_fields_and_issuers() {
+        let spec: FastMockSpec = serde_json::from_value(serde_json::json!({
+            "oidc": {
+                "issuer": "https://login.example.com/",
+                "clientId": "fastmock",
+                "clientSecretRef": {"name": "sso"},
+                "redirectUrl": "https://mock.example.com/__admin/auth/callback"
+            }
+        }))
+        .unwrap();
+        let oidc = "oidc.clientSecretRef";
+        let notes = |key: &str, v: &str| BTreeMap::from([(key.to_string(), v.to_string())]);
+        assert!(use_problem(None, oidc, &spec).is_none());
+        assert!(use_problem(Some(&BTreeMap::new()), "secretsSecret", &spec).is_none());
+        let fields = notes(ALLOWED_FIELDS, "storage.database, oidc.clientSecretRef");
+        assert!(use_problem(Some(&fields), oidc, &spec).is_none());
+        assert!(use_problem(Some(&fields), "secretsSecret", &spec).is_some());
+        assert!(use_problem(Some(&notes(ALLOWED_FIELDS, "")), oidc, &spec).is_some());
+        let issuer = notes(ALLOWED_ISSUERS, "https://login.example.com");
+        assert!(use_problem(Some(&issuer), oidc, &spec).is_none());
+        let other = notes(ALLOWED_ISSUERS, "https://sso.example.com");
+        assert!(use_problem(Some(&other), oidc, &spec).is_some());
+        assert!(use_problem(Some(&other), "storage.database", &spec).is_none());
     }
 
     #[test]

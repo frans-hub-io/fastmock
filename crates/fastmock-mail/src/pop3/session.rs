@@ -4,6 +4,7 @@
 use std::net::SocketAddr;
 use std::time::Duration;
 
+use fastmock_core::budget::Hold;
 use fastmock_core::mail::{FlagOp, MailboxKey};
 use fastmock_core::model::SpaceFilter;
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
@@ -15,6 +16,7 @@ use super::command::{self, Command};
 use super::{MAX_BAD_COMMANDS, MAX_COMMANDS, Pop3Server, SessionEnd, render};
 use crate::config::MailConfig;
 use crate::mailbox_login::MailboxAccess;
+use crate::service::MESSAGE_COPIES;
 use crate::smtp::sasl::{self, SaslError};
 
 const READ_CHUNK: usize = 16 * 1024;
@@ -129,6 +131,8 @@ pub(crate) struct Session<'a> {
     bad_commands: u32,
     commands: u32,
     pub(crate) deleted: u32,
+    /// What the message list and the answers hold of the budget.
+    held: Hold,
 }
 
 impl<'a> Session<'a> {
@@ -154,6 +158,7 @@ impl<'a> Session<'a> {
             bad_commands: 0,
             commands: 0,
             deleted: 0,
+            held: srv.service.client(peer.ip()).nothing(),
         }
     }
 
@@ -189,9 +194,11 @@ impl<'a> Session<'a> {
         let wait = self.cfg.idle_timeout;
         let mut buf = std::mem::take(&mut self.wbuf);
         for chunk in buf.chunks(WRITE_CHUNK) {
-            match tokio::time::timeout(wait, io.write_all(chunk)).await {
+            let until = self.deadline.min(Instant::now() + wait);
+            match tokio::time::timeout_at(until, io.write_all(chunk)).await {
                 Ok(Ok(())) => {}
                 Ok(Err(_)) => return Err(Close::Io),
+                Err(_) if until == self.deadline => return Err(Close::SessionTimeout),
                 Err(_) => return Err(Close::IdleTimeout),
             }
         }
@@ -312,6 +319,7 @@ impl<'a> Session<'a> {
             if self.wbuf.len() >= WRITE_CHUNK {
                 self.flush().await?;
             }
+            let _ = self.held.try_set(self.base());
         }
     }
 
@@ -584,6 +592,12 @@ impl<'a> Session<'a> {
             token = ok.by_token,
             "POP3 login"
         );
+        let list = md.msgs.len() * std::mem::size_of::<Msg>();
+        if self.held.set(list).await.is_err() {
+            rejected("busy");
+            self.err("[SYS/TEMP] The server is busy, try again later");
+            return Ok(true);
+        }
         self.state = State::Transaction(Box::new(md));
         self.ok(&format!("Logged in, {n} messages"));
         Ok(true)
@@ -591,7 +605,43 @@ impl<'a> Session<'a> {
 
     /// Replaces stored sizes by the sizes as sent for message `only` (every message when `None`); a
     /// message that cannot be read keeps its stored size.
+    /// What the session holds between commands.
+    fn base(&self) -> usize {
+        match &self.state {
+            State::Transaction(md) => md.msgs.len() * std::mem::size_of::<Msg>(),
+            State::Authorization { .. } => 0,
+        }
+    }
+
+    /// Makes room for handling a message of `size` bytes; `false` when there is none.
+    async fn room(&mut self, size: u64) -> bool {
+        let copies = (size as usize).saturating_mul(MESSAGE_COPIES);
+        let need = self.base().saturating_add(copies);
+        let need = need.min(self.held.client().most());
+        let ok = self.held.grow(need).await.is_ok();
+        if !ok {
+            rejected("busy");
+        }
+        ok
+    }
+
     async fn exact_sizes(&mut self, only: Option<u32>) {
+        let State::Transaction(md) = &self.state else {
+            return;
+        };
+        let largest = md
+            .msgs
+            .iter()
+            .enumerate()
+            .filter(|(i, m)| !m.exact && only.is_none_or(|n| n as usize == i + 1))
+            .map(|(_, m)| m.size)
+            .max();
+        // Without room the stored sizes are given.
+        if let Some(largest) = largest
+            && !self.room(largest).await
+        {
+            return;
+        }
         let State::Transaction(md) = &mut self.state else {
             return;
         };
@@ -624,6 +674,13 @@ impl<'a> Session<'a> {
             }
         };
         let area = SpaceFilter::area(md.key.space.as_deref());
+        if !self.room(size).await {
+            self.err("[SYS/TEMP] The server is busy, try again later");
+            return;
+        }
+        let State::Transaction(md) = &mut self.state else {
+            return;
+        };
         if top.is_none() {
             md.msgs[n as usize - 1].retrieved = true;
         }
