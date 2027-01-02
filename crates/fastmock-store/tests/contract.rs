@@ -19,7 +19,7 @@ async fn real_stores() -> Option<Stores> {
     let mut admin = sqlx::PgConnection::connect(&admin_url)
         .await
         .expect("admin connection");
-    sqlx::query(&format!("create database {db}"))
+    sqlx::query(sqlx::AssertSqlSafe(format!("create database {db}")))
         .execute(&mut admin)
         .await
         .unwrap();
@@ -819,7 +819,7 @@ async fn token_backends() -> Vec<(&'static str, Arc<dyn TokenStore>)> {
     if let Ok(admin_url) = std::env::var("FASTMOCK_TEST_DATABASE_URL") {
         let db = format!("fm_{}", uuid::Uuid::new_v4().simple());
         let mut admin = sqlx::PgConnection::connect(&admin_url).await.unwrap();
-        sqlx::query(&format!("create database {db}"))
+        sqlx::query(sqlx::AssertSqlSafe(format!("create database {db}")))
             .execute(&mut admin)
             .await
             .unwrap();
@@ -973,7 +973,7 @@ async fn the_space_of_a_stub_comes_from_its_column() {
     };
     let db = format!("fm_{}", uuid::Uuid::new_v4().simple());
     let mut admin = sqlx::PgConnection::connect(&admin_url).await.unwrap();
-    sqlx::query(&format!("create database {db}"))
+    sqlx::query(sqlx::AssertSqlSafe(format!("create database {db}")))
         .execute(&mut admin)
         .await
         .unwrap();

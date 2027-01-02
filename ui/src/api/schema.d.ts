@@ -2043,8 +2043,8 @@ export interface components {
             contentType?: string | null;
             avroSchema?: unknown;
             payloadSchema?: unknown;
-            mqtt?: null | components["schemas"]["AsyncMqtt"];
-            amqp?: null | components["schemas"]["AsyncAmqp"];
+            mqtt?: components["schemas"]["AsyncMqtt"] | null;
+            amqp?: components["schemas"]["AsyncAmqp"] | null;
             tags?: string[];
             /** Format: date-time */
             updatedAt?: string | null;
@@ -2109,9 +2109,9 @@ export interface components {
             contains?: string | null;
             matches?: string | null;
             jsonPath?: string | null;
-            jsonPathDialect?: null | components["schemas"]["JsonPathDialect"];
-            value?: null | components["schemas"]["StringMatcher"];
-            valueBody?: null | components["schemas"]["BodyMatcher"];
+            jsonPathDialect?: components["schemas"]["JsonPathDialect"] | null;
+            value?: components["schemas"]["StringMatcher"] | null;
+            valueBody?: components["schemas"]["BodyMatcher"] | null;
             jsonSchema?: unknown;
             xpath?: string | null;
             xpathNamespaces?: {
@@ -2138,11 +2138,11 @@ export interface components {
             };
             body?: string | null;
             jsonBody?: unknown;
-            delay?: null | components["schemas"]["Delay"];
+            delay?: components["schemas"]["Delay"] | null;
             /** Format: int32 */
             maxAttempts?: number;
             correlation?: string | null;
-            hmac?: null | components["schemas"]["HmacSignature"];
+            hmac?: components["schemas"]["HmacSignature"] | null;
         };
         CallbackJob: {
             /** Format: uuid */
@@ -2211,7 +2211,7 @@ export interface components {
              * @description MQTT: subscription QoS (default 1).
              */
             qos?: number | null;
-            startFrom?: null | components["schemas"]["StartFrom"];
+            startFrom?: components["schemas"]["StartFrom"] | null;
             /** @description Messages kept for this source, oldest dropped first; at most `FASTMOCK_CAPTURE_MAX_MESSAGES`. */
             maxMessages?: number | null;
             enabled?: boolean;
@@ -2226,7 +2226,7 @@ export interface components {
          *     `providerError`, or continue normally after a delay alone.
          */
         ChaosAction: {
-            reply?: null | components["schemas"]["ChaosReply"];
+            reply?: components["schemas"]["ChaosReply"] | null;
             /**
              * @description `500ms`, `2s`, `1m` (at most 10 minutes).
              * @example 2s
@@ -2263,10 +2263,10 @@ export interface components {
          *     holds when one recipient matches (at `rcpt`: the recipient of that command).
          */
         ChaosMatch: {
-            rcptTo?: null | components["schemas"]["StringMatcher"];
-            mailFrom?: null | components["schemas"]["StringMatcher"];
-            authUser?: null | components["schemas"]["StringMatcher"];
-            provider?: null | components["schemas"]["StringMatcher"];
+            rcptTo?: components["schemas"]["StringMatcher"] | null;
+            mailFrom?: components["schemas"]["StringMatcher"] | null;
+            authUser?: components["schemas"]["StringMatcher"] | null;
+            provider?: components["schemas"]["StringMatcher"] | null;
         };
         /** @description An SMTP reply sent instead of the normal one. */
         ChaosReply: {
@@ -2294,11 +2294,11 @@ export interface components {
             method?: string | null;
             /** Format: double */
             probability: number;
-            delay?: null | components["schemas"]["Delay"];
+            delay?: components["schemas"]["Delay"] | null;
             /** Format: int32 */
             status?: number | null;
             body?: string | null;
-            fault?: null | components["schemas"]["Fault"];
+            fault?: components["schemas"]["Fault"] | null;
             /** Format: date-time */
             expiresAt?: string | null;
         };
@@ -2493,7 +2493,7 @@ export interface components {
             minMs?: number | null;
             /** Format: int64 */
             maxMs?: number | null;
-            lognormal?: null | components["schemas"]["LogNormalDelay"];
+            lognormal?: components["schemas"]["LogNormalDelay"] | null;
         };
         Deleted: {
             /** Format: int64 */
@@ -2597,7 +2597,7 @@ export interface components {
         GlobalSettings: {
             /** Format: int64 */
             fixedDelayMs?: number | null;
-            delay?: null | components["schemas"]["Delay"];
+            delay?: components["schemas"]["Delay"] | null;
             proxyPassThrough?: boolean;
         };
         /** @description A role and the scopes in which the caller may grant it. */
@@ -2640,9 +2640,9 @@ export interface components {
             dryRun?: boolean;
         };
         GraphQlMatcher: {
-            operationName?: null | components["schemas"]["StringMatcher"];
-            query?: null | components["schemas"]["StringMatcher"];
-            rootField?: null | components["schemas"]["StringMatcher"];
+            operationName?: components["schemas"]["StringMatcher"] | null;
+            query?: components["schemas"]["StringMatcher"] | null;
+            rootField?: components["schemas"]["StringMatcher"] | null;
         };
         /** @description The gRPC part of a journal entry. */
         GrpcCallInfo: {
@@ -2689,7 +2689,7 @@ export interface components {
          *     call is the JSON array of its messages; for unary and server-streaming calls it is the one message.
          */
         GrpcMatcher: {
-            messageCount?: null | components["schemas"]["CountMatcher"];
+            messageCount?: components["schemas"]["CountMatcher"] | null;
             /** @description Every request message must match all of these body matchers (an empty stream matches). */
             everyMessage?: components["schemas"]["BodyMatcher"][];
             /** @description At least one request message must match all of these body matchers. */
@@ -2715,7 +2715,7 @@ export interface components {
             match?: components["schemas"]["BodyMatcher"][];
             /** @description Messages sent in answer, in order (templates that see `message.json` and `message.index`). */
             messages?: components["schemas"]["GrpcMessage"][];
-            status?: null | components["schemas"]["GrpcStatus"];
+            status?: components["schemas"]["GrpcStatus"] | null;
         };
         /**
          * @description The gRPC part of a stub response: messages of a server stream, the final status (with
@@ -2742,7 +2742,7 @@ export interface components {
              * @description End the call (with `status`) after this time, 1..86400000 ms; capped by the server's stream duration.
              */
             closeAfterMs?: number | null;
-            status?: null | components["schemas"]["GrpcStatus"];
+            status?: components["schemas"]["GrpcStatus"] | null;
             /** @description Trailing metadata sent with the status (values are templates; keys ending in `-bin` take base64). */
             trailers?: {
                 [key: string]: string;
@@ -2752,7 +2752,7 @@ export interface components {
              *     a message applies.
              */
             onMessage?: components["schemas"]["GrpcReplyRule"][];
-            compression?: null | components["schemas"]["GrpcCompression"];
+            compression?: components["schemas"]["GrpcCompression"] | null;
         };
         /**
          * @description A gRPC status: `code` as a number (0..16) or a name (`NOT_FOUND`), a templated `message`, and
@@ -2836,7 +2836,7 @@ export interface components {
             provider: string;
             /** @description Only this inbound webhook; default all inbound webhooks of the provider in the space. */
             webhookId?: string | null;
-            message?: null | components["schemas"]["ComposeRequest"];
+            message?: components["schemas"]["ComposeRequest"] | null;
             /** @description The MIME message as text. */
             raw?: string | null;
             /** @description The MIME message, base64. */
@@ -2942,8 +2942,8 @@ export interface components {
             traceId?: string | null;
             /** @description Space of the stub that matched; absent for unmatched requests and global stubs. */
             space?: string | null;
-            grpc?: null | components["schemas"]["GrpcCallInfo"];
-            fault?: null | components["schemas"]["InjectedFault"];
+            grpc?: components["schemas"]["GrpcCallInfo"] | null;
+            fault?: components["schemas"]["InjectedFault"] | null;
         };
         JournalFilter: {
             source?: string | null;
@@ -3139,7 +3139,7 @@ export interface components {
             envelope: components["schemas"]["Envelope"];
             summary: components["schemas"]["MailSummary"];
             labels: string[];
-            providerExtras?: null | components["schemas"]["ProviderExtras"];
+            providerExtras?: components["schemas"]["ProviderExtras"] | null;
         };
         /**
          * @description A change to the stored mail of one area (a space or the global area). It travels between replicas as
@@ -3152,7 +3152,7 @@ export interface components {
             ids: string[];
             /** @description `message.received`: mailbox addresses whose INBOX got the message (IMAP IDLE). */
             mailboxes?: string[];
-            entry?: null | components["schemas"]["MailEntry"];
+            entry?: components["schemas"]["MailEntry"] | null;
         };
         /** @enum {string} */
         MailEventKind: "message.received" | "message.deleted";
@@ -3193,12 +3193,12 @@ export interface components {
          *     bare addresses. `to` covers the `To` header and the envelope recipients, so Bcc recipients match.
          */
         MailMatch: {
-            from?: null | components["schemas"]["StringMatcher"];
-            to?: null | components["schemas"]["StringMatcher"];
-            cc?: null | components["schemas"]["StringMatcher"];
-            subject?: null | components["schemas"]["StringMatcher"];
-            text?: null | components["schemas"]["StringMatcher"];
-            html?: null | components["schemas"]["StringMatcher"];
+            from?: components["schemas"]["StringMatcher"] | null;
+            to?: components["schemas"]["StringMatcher"] | null;
+            cc?: components["schemas"]["StringMatcher"] | null;
+            subject?: components["schemas"]["StringMatcher"] | null;
+            text?: components["schemas"]["StringMatcher"] | null;
+            html?: components["schemas"]["StringMatcher"] | null;
             /**
              * @description Header fields by name (case-insensitive), as for stub request headers; a field present several
              *     times matches when one occurrence matches.
@@ -3207,10 +3207,10 @@ export interface components {
                 [key: string]: components["schemas"]["StringMatcher"];
             };
             hasAttachment?: boolean | null;
-            attachmentName?: null | components["schemas"]["StringMatcher"];
-            label?: null | components["schemas"]["StringMatcher"];
-            source?: null | components["schemas"]["StringMatcher"];
-            provider?: null | components["schemas"]["StringMatcher"];
+            attachmentName?: components["schemas"]["StringMatcher"] | null;
+            label?: components["schemas"]["StringMatcher"] | null;
+            source?: components["schemas"]["StringMatcher"] | null;
+            provider?: components["schemas"]["StringMatcher"] | null;
         };
         /** @description A stored message with its parsed headers, bodies and parts. */
         MailMessageView: components["schemas"]["MailEntry"] & components["schemas"]["MailDetail"] & {
@@ -3384,7 +3384,7 @@ export interface components {
             name?: string | null;
             /** @description MIME type of a resource (default `text/plain`). */
             mimeType?: string | null;
-            error?: null | components["schemas"]["McpErrorDef"];
+            error?: components["schemas"]["McpErrorDef"] | null;
         };
         /** @description A JSON-RPC error answer. */
         McpErrorDef: {
@@ -3521,11 +3521,11 @@ export interface components {
          *     the body matchers of stubs (`equalToJson`, `jsonPath`, `jsonSchema`, `contains`, `matches`, ...).
          */
         MessageMatch: {
-            source?: null | components["schemas"]["StringMatcher"];
-            protocol?: null | components["schemas"]["MessageProtocol"];
-            topic?: null | components["schemas"]["StringMatcher"];
-            exchange?: null | components["schemas"]["StringMatcher"];
-            key?: null | components["schemas"]["StringMatcher"];
+            source?: components["schemas"]["StringMatcher"] | null;
+            protocol?: components["schemas"]["MessageProtocol"] | null;
+            topic?: components["schemas"]["StringMatcher"] | null;
+            exchange?: components["schemas"]["StringMatcher"] | null;
+            key?: components["schemas"]["StringMatcher"] | null;
             /** @description Header name (case-insensitive) to matcher. */
             headers?: {
                 [key: string]: components["schemas"]["StringMatcher"];
@@ -3534,7 +3534,7 @@ export interface components {
             properties?: {
                 [key: string]: components["schemas"]["StringMatcher"];
             };
-            contentType?: null | components["schemas"]["StringMatcher"];
+            contentType?: components["schemas"]["StringMatcher"] | null;
             /** @description Body matchers; JSON matchers see Avro bodies decoded when the schema registry knows the schema. */
             body?: components["schemas"]["BodyMatcher"][];
         };
@@ -3645,7 +3645,7 @@ export interface components {
         };
         MultipartMatcher: {
             name?: string | null;
-            filename?: null | components["schemas"]["StringMatcher"];
+            filename?: components["schemas"]["StringMatcher"] | null;
             headers?: {
                 [key: string]: components["schemas"]["StringMatcher"];
             };
@@ -3696,8 +3696,8 @@ export interface components {
             operation: string;
             example?: string | null;
             verdict: components["schemas"]["Verdict"];
-            request?: null | components["schemas"]["RequestRecord"];
-            response?: null | components["schemas"]["ResponseRecord"];
+            request?: components["schemas"]["RequestRecord"] | null;
+            response?: components["schemas"]["ResponseRecord"] | null;
             topic?: string | null;
             messages?: components["schemas"]["MessageRecord"][];
             errors: string[];
@@ -3819,7 +3819,7 @@ export interface components {
             requestHeaders?: string[];
         };
         RecordingStatus: {
-            recording?: null | components["schemas"]["Recording"];
+            recording?: components["schemas"]["Recording"] | null;
         };
         RecordingStopResult: {
             stopped: boolean;
@@ -3856,22 +3856,22 @@ export interface components {
                 [key: string]: components["schemas"]["StringMatcher"];
             };
             body?: components["schemas"]["BodyMatcher"][];
-            graphql?: null | components["schemas"]["GraphQlMatcher"];
+            graphql?: components["schemas"]["GraphQlMatcher"] | null;
             cookies?: {
                 [key: string]: components["schemas"]["StringMatcher"];
             };
-            host?: null | components["schemas"]["StringMatcher"];
+            host?: components["schemas"]["StringMatcher"] | null;
             /** Format: int32 */
             port?: number | null;
             scheme?: string | null;
-            basicAuth?: null | components["schemas"]["BasicAuth"];
+            basicAuth?: components["schemas"]["BasicAuth"] | null;
             formParameters?: {
                 [key: string]: components["schemas"]["StringMatcher"];
             };
             multipart?: components["schemas"]["MultipartMatcher"][];
-            multipartMatchingType?: null | components["schemas"]["MultipartMatchingType"];
-            mcp?: null | components["schemas"]["McpMatcher"];
-            grpc?: null | components["schemas"]["GrpcMatcher"];
+            multipartMatchingType?: components["schemas"]["MultipartMatchingType"] | null;
+            mcp?: components["schemas"]["McpMatcher"] | null;
+            grpc?: components["schemas"]["GrpcMatcher"] | null;
         };
         RequestRecord: {
             method: string;
@@ -3904,15 +3904,15 @@ export interface components {
             jsonBody?: unknown;
             base64Body?: string | null;
             templated?: boolean;
-            delay?: null | components["schemas"]["Delay"];
-            fault?: null | components["schemas"]["Fault"];
-            proxy?: null | components["schemas"]["ProxyDef"];
+            delay?: components["schemas"]["Delay"] | null;
+            fault?: components["schemas"]["Fault"] | null;
+            proxy?: components["schemas"]["ProxyDef"] | null;
             sse?: components["schemas"]["SseEvent"][] | null;
-            websocket?: null | components["schemas"]["WebSocketDef"];
-            grpc?: null | components["schemas"]["GrpcResponseDef"];
+            websocket?: components["schemas"]["WebSocketDef"] | null;
+            grpc?: components["schemas"]["GrpcResponseDef"] | null;
             bodyFileName?: string | null;
             statusMessage?: string | null;
-            chunkedDribbleDelay?: null | components["schemas"]["ChunkedDribbleDelay"];
+            chunkedDribbleDelay?: components["schemas"]["ChunkedDribbleDelay"] | null;
         };
         /** @enum {string} */
         ResponseMode: "sequential" | "cycle" | "random";
@@ -3978,7 +3978,7 @@ export interface components {
             importedBy: string;
             hasSpec?: boolean;
             importOptions?: Record<string, never> | null;
-            overrides?: null | components["schemas"]["ServiceOverrides"];
+            overrides?: components["schemas"]["ServiceOverrides"] | null;
             artifacts?: components["schemas"]["CompanionArtifact"][];
         };
         ServiceList: {
@@ -4014,7 +4014,7 @@ export interface components {
             tag?: string;
         };
         SnapshotFilters: {
-            request?: null | components["schemas"]["RequestPattern"];
+            request?: components["schemas"]["RequestPattern"] | null;
             /** @description Only these journal entry ids. */
             ids?: number[] | null;
             /** Format: date-time */
@@ -4166,13 +4166,13 @@ export interface components {
             caseInsensitive?: boolean;
             and?: components["schemas"]["StringMatcher"][];
             or?: components["schemas"]["StringMatcher"][];
-            not?: null | components["schemas"]["StringMatcher"];
+            not?: components["schemas"]["StringMatcher"] | null;
             before?: string | null;
             after?: string | null;
             equalToDateTime?: string | null;
             actualFormat?: string | null;
-            truncateExpected?: null | components["schemas"]["DateTruncation"];
-            truncateActual?: null | components["schemas"]["DateTruncation"];
+            truncateExpected?: components["schemas"]["DateTruncation"] | null;
+            truncateActual?: components["schemas"]["DateTruncation"] | null;
             hasExactly?: components["schemas"]["StringMatcher"][] | null;
             includes?: components["schemas"]["StringMatcher"][] | null;
             /**
@@ -4197,19 +4197,19 @@ export interface components {
             request: components["schemas"]["RequestPattern"];
             response?: components["schemas"]["ResponseDef"];
             responses?: components["schemas"]["ResponseDef"][];
-            responseMode?: null | components["schemas"]["ResponseMode"];
+            responseMode?: components["schemas"]["ResponseMode"] | null;
             /** Format: int64 */
             times?: number | null;
             /** Format: date-time */
             expiresAt?: string | null;
             /** Format: int64 */
             ttlSeconds?: number | null;
-            scenario?: null | components["schemas"]["ScenarioRule"];
+            scenario?: components["schemas"]["ScenarioRule"] | null;
             callbacks?: components["schemas"]["CallbackDef"][];
             messages?: components["schemas"]["MessageDef"][];
             tags?: string[];
             metadata?: unknown;
-            mcp?: null | components["schemas"]["McpDef"];
+            mcp?: components["schemas"]["McpDef"] | null;
             enabled?: boolean;
             /**
              * @description Space the stub belongs to (see access control); absent for the global area. Set on create and never
@@ -4500,7 +4500,7 @@ export interface components {
             delayMs?: number;
         };
         WsReply: {
-            match?: null | components["schemas"]["StringMatcher"];
+            match?: components["schemas"]["StringMatcher"] | null;
             reply?: string | null;
             close?: boolean;
         };

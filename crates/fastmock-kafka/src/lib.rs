@@ -266,13 +266,13 @@ fn json_to_avro_in(
             let size = match &d.inner {
                 apache_avro::schema::InnerDecimalSchema::Fixed(f) => Some(f.size),
                 _ => {
-                    let needed = ((d.precision as f64 * 10f64.log2() + 1.0) / 8.0).ceil() as usize;
+                    let needed =
+                        ((d.precision.get() as f64 * 10f64.log2() + 1.0) / 8.0).ceil() as usize;
                     Some(needed.max(twos_complement(n, None)?.len()))
                 }
             };
-            AvroValue::Decimal(apache_avro::Decimal::from(
-                twos_complement(n, size).with_context(|| here(path))?,
-            ))
+            let bytes = twos_complement(n, size).with_context(|| here(path))?;
+            AvroValue::Decimal(apache_avro::Decimal::new(bytes).with_context(|| here(path))?)
         }
         (Schema::Date, Value::String(s)) => {
             let d = chrono::NaiveDate::parse_from_str(s, "%Y-%m-%d")
@@ -1015,7 +1015,7 @@ mod tests {
             j["fields"][0]["type"][1],
             serde_json::json!({"type": "string", "avro.java.string": "String"})
         );
-        let schema = Schema::parse(&j).unwrap();
+        let schema = Schema::parse(j).unwrap();
         let v = AvroValue::Record(vec![(
             "h3Cell".into(),
             AvroValue::Union(1, Box::new(AvroValue::String("8a1f".into()))),
@@ -1030,7 +1030,7 @@ mod tests {
     #[allow(deprecated)]
     fn json_values_follow_the_schema() {
         let schema = Schema::parse(
-            &serde_json::json!({"type": "record", "name": "E", "fields": [
+            serde_json::json!({"type": "record", "name": "E", "fields": [
             {"name": "msisdn", "type": "string"},
             {"name": "amount", "type": ["null", "long"], "default": null},
             {"name": "kind", "type": {"type": "enum", "name": "K", "symbols": ["A", "B"]}},
@@ -1073,7 +1073,7 @@ mod tests {
 
     #[test]
     fn decodes_framed_and_raw_avro() {
-        let schema = Schema::parse(&serde_json::json!({"type": "record", "name": "E", "fields": [
+        let schema = Schema::parse(serde_json::json!({"type": "record", "name": "E", "fields": [
             {"name": "id", "type": "long"}, {"name": "note", "type": ["null", "string"], "default": null}]}))
         .unwrap();
         let v = json_to_avro(&schema, &serde_json::json!({"id": 7, "note": "x"})).unwrap();

@@ -129,7 +129,7 @@ impl KafkaHub {
         let reg = self.registry.as_ref().ok_or_else(|| {
             anyhow::anyhow!("avroSchema needs FASTMOCK_KAFKA_SCHEMA_REGISTRY_URL")
         })?;
-        let schema = apache_avro::Schema::parse(schema_json)?;
+        let schema = apache_avro::Schema::parse(schema_json.clone())?;
         let id = reg.register(subject, &schema_json.to_string()).await?;
         let avro_value = fastmock_kafka::json_to_avro(&schema, value)?;
         Ok(confluent_frame(

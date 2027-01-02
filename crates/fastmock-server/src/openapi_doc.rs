@@ -167,7 +167,7 @@ fn standard_responses(doc: &mut utoipa::openapi::OpenApi) {
                 .parameters
                 .iter()
                 .flatten()
-                .any(|p| p.name == "space" && matches!(p.parameter_in, ParameterIn::Query));
+                .any(|p| matches!(p, RefOr::T(p) if p.name == "space" && matches!(p.parameter_in, ParameterIn::Query)));
             if has_space {
                 responses
                     .entry("404".into())

@@ -2,7 +2,7 @@ import type { Completion, CompletionContext, CompletionResult, CompletionSource 
 import { syntaxTree } from '@codemirror/language';
 import type { Diagnostic } from '@codemirror/lint';
 import type { EditorState, Text } from '@codemirror/state';
-import { hoverTooltip, type EditorView, type Tooltip } from '@codemirror/view';
+import { hoverTooltip, type Tooltip } from '@codemirror/view';
 import type { SyntaxNode } from '@lezer/common';
 import {
   describeSchema,
@@ -151,7 +151,7 @@ function cursorContext(state: EditorState, pos: number): CursorContext | null {
   if (node.name === 'PropertyName' || (node.name === 'String' && node.parent?.name === 'Object')) {
     const obj = node.parent?.name === 'Property' ? node.parent.parent : node.parent;
     return {
-      objectNode: obj ?? null,
+      objectNode: obj,
       objectPath: obj ? pathOfNode(doc, obj) : [],
       replaceFrom: node.from,
       replaceTo: node.to,
@@ -278,7 +278,7 @@ export function schemaCompletion(getCtx: () => SchemaContext | null): Completion
 }
 
 export function schemaHover(getCtx: () => SchemaContext | null) {
-  return hoverTooltip((view: EditorView, pos: number): Tooltip | null => {
+  return hoverTooltip((view, pos): Tooltip | null => {
     const ctx = getCtx();
     if (!ctx) return null;
     const node = syntaxTree(view.state).resolveInner(pos, 1);

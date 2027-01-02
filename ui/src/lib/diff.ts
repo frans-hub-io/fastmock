@@ -44,7 +44,7 @@ export function sortKeysDeep(v: unknown): unknown {
   if (Array.isArray(v)) return v.map(sortKeysDeep);
   if (v && typeof v === 'object') {
     return Object.fromEntries(
-      Object.keys(v as Record<string, unknown>)
+      Object.keys(v)
         .sort()
         .map((k) => [k, sortKeysDeep((v as Record<string, unknown>)[k])]),
     );

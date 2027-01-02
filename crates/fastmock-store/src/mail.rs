@@ -25,7 +25,7 @@ use fastmock_core::mail::{
 };
 use serde_json::Value;
 use sqlx::postgres::PgRow;
-use sqlx::{PgPool, Postgres, QueryBuilder, Row, Transaction};
+use sqlx::{AssertSqlSafe, PgPool, Postgres, QueryBuilder, Row, Transaction};
 use uuid::Uuid;
 
 use crate::postgres::no_nul;
@@ -192,7 +192,7 @@ fn address_terms<'a>(
     v
 }
 
-fn push_spaces<'a>(qb: &mut QueryBuilder<'a, Postgres>, f: &'a SpaceFilter) {
+fn push_spaces(qb: &mut QueryBuilder<Postgres>, f: &SpaceFilter) {
     match f {
         SpaceFilter::Any => {}
         SpaceFilter::Global => {
@@ -207,7 +207,7 @@ fn push_spaces<'a>(qb: &mut QueryBuilder<'a, Postgres>, f: &'a SpaceFilter) {
     }
 }
 
-fn push_areas<'a>(qb: &mut QueryBuilder<'a, Postgres>, f: &'a SpaceFilter) {
+fn push_areas(qb: &mut QueryBuilder<Postgres>, f: &SpaceFilter) {
     match f {
         SpaceFilter::Any => {}
         SpaceFilter::Global => {
@@ -219,7 +219,7 @@ fn push_areas<'a>(qb: &mut QueryBuilder<'a, Postgres>, f: &'a SpaceFilter) {
     }
 }
 
-fn push_filter(qb: &mut QueryBuilder<'_, Postgres>, f: &MailFilter) {
+fn push_filter(qb: &mut QueryBuilder<Postgres>, f: &MailFilter) {
     for t in &f.terms {
         match t {
             MailTerm::From(v) => {
@@ -668,9 +668,9 @@ impl MailStore for PgMailStore {
         space: Option<&str>,
         address: &str,
     ) -> StoreResult<Vec<MailboxInfo>> {
-        let rows = sqlx::query(&format!(
+        let rows = sqlx::query(AssertSqlSafe(format!(
             "{FOLDER_INFO} group by f.id, f.name, f.uid_validity, f.uid_next order by f.name <> $4, f.name collate \"C\""
-        ))
+        )))
         .bind(area(space))
         .bind(no_nul(address))
         .bind(SEEN)
@@ -750,9 +750,9 @@ impl MailStore for PgMailStore {
 
     async fn mailbox_info(&self, key: &MailboxKey) -> StoreResult<Option<MailboxInfo>> {
         let (area, address, folder) = key_parts(key);
-        let row = sqlx::query(&format!(
+        let row = sqlx::query(AssertSqlSafe(format!(
             "{FOLDER_INFO} and f.name = $4 group by f.id, f.name, f.uid_validity, f.uid_next"
-        ))
+        )))
         .bind(area)
         .bind(address)
         .bind(SEEN)
@@ -766,9 +766,9 @@ impl MailStore for PgMailStore {
         let Some(folder) = self.folder_id(key).await? else {
             return Ok(vec![]);
         };
-        let rows = sqlx::query(&format!(
+        let rows = sqlx::query(AssertSqlSafe(format!(
             "{ENTRY_SELECT} where e.folder_id = $1 order by e.uid"
-        ))
+        )))
         .bind(folder)
         .fetch_all(&self.pool)
         .await?;
@@ -794,11 +794,11 @@ impl MailStore for PgMailStore {
             }
             FlagOp::Replace => "$3::text[]",
         };
-        let rows = sqlx::query(&format!(
+        let rows = sqlx::query(AssertSqlSafe(format!(
             "update fm_mail_entries e set flags = {set} from fm_mail_messages msg
              where msg.id = e.message_id and e.folder_id = $1 and e.uid = any($2)
              returning e.uid, e.message_id, e.flags, msg.received_at, msg.raw_size"
-        ))
+        )))
         .bind(folder)
         .bind(uids_param(uids))
         .bind(flag_list(flags))

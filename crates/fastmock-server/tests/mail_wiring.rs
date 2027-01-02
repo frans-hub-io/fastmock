@@ -38,7 +38,7 @@ async fn storages() -> Vec<StorageKind> {
     };
     let db = format!("fm_mail_{}", uuid::Uuid::new_v4().simple());
     let mut c = sqlx::PgConnection::connect(&admin_url).await.unwrap();
-    sqlx::query(&format!("create database {db}"))
+    sqlx::query(sqlx::AssertSqlSafe(format!("create database {db}")))
         .execute(&mut c)
         .await
         .unwrap();

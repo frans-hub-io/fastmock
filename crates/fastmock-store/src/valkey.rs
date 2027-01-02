@@ -76,7 +76,7 @@ pub fn valkey_client(
     let mut info = url
         .into_connection_info()
         .map_err(|e| anyhow::anyhow!("not a valid Valkey URL: {e}"))?;
-    let is_tls = match &info.addr {
+    let is_tls = match info.addr() {
         ConnectionAddr::TcpTls { insecure: true, .. } => bail!(
             "the `#insecure` URL fragment disables certificate verification and is not supported: set FASTMOCK_VALKEY_TLS_CA_FILE instead"
         ),
@@ -89,9 +89,10 @@ pub fn valkey_client(
         );
     }
     if let Some(u) = username {
-        info.redis.username = Some(u.to_string());
+        let settings = info.redis_settings().clone().set_username(u);
+        info = info.set_redis_settings(settings);
     }
-    if info.redis.username.is_some() && info.redis.password.is_none() {
+    if info.redis_settings().username().is_some() && info.redis_settings().password().is_none() {
         bail!(
             "a Valkey ACL user is set without a password: set FASTMOCK_VALKEY_PASSWORD (or put the password in the URL)"
         );
@@ -139,8 +140,8 @@ impl ValkeyStore {
 
     pub async fn connect_with(client: redis::Client, prefix: &str) -> anyhow::Result<Self> {
         let config = redis::aio::ConnectionManagerConfig::new()
-            .set_connection_timeout(Duration::from_secs(5))
-            .set_response_timeout(Duration::from_secs(5))
+            .set_connection_timeout(Some(Duration::from_secs(5)))
+            .set_response_timeout(Some(Duration::from_secs(5)))
             .set_number_of_retries(3);
         let explain = |e: redis::RedisError| {
             let msg = e.to_string();
@@ -150,8 +151,8 @@ impl ValkeyStore {
             }
         };
         let probe = redis::AsyncConnectionConfig::new()
-            .set_connection_timeout(Duration::from_secs(5))
-            .set_response_timeout(Duration::from_secs(5));
+            .set_connection_timeout(Some(Duration::from_secs(5)))
+            .set_response_timeout(Some(Duration::from_secs(5)));
         drop(
             client
                 .get_multiplexed_async_connection_with_config(&probe)

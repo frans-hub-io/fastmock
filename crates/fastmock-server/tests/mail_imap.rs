@@ -50,7 +50,7 @@ async fn postgres(prefix: &str) -> Option<StorageKind> {
     };
     let db = format!("fm_{prefix}_{}", uuid::Uuid::new_v4().simple());
     let mut c = sqlx::PgConnection::connect(&admin_url).await.unwrap();
-    sqlx::query(&format!("create database {db}"))
+    sqlx::query(sqlx::AssertSqlSafe(format!("create database {db}")))
         .execute(&mut c)
         .await
         .unwrap();

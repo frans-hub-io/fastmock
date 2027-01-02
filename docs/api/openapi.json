@@ -11610,22 +11610,22 @@
           "mqtt": {
             "oneOf": [
               {
-                "type": "null"
-              },
-              {
                 "$ref": "#/components/schemas/AsyncMqtt",
                 "description": "MQTT options (`protocol: mqtt`)."
+              },
+              {
+                "type": "null"
               }
             ]
           },
           "amqp": {
             "oneOf": [
               {
-                "type": "null"
-              },
-              {
                 "$ref": "#/components/schemas/AsyncAmqp",
                 "description": "AMQP options (`protocol: amqp`)."
+              },
+              {
+                "type": "null"
               }
             ]
           },
@@ -11833,32 +11833,32 @@
           "jsonPathDialect": {
             "oneOf": [
               {
-                "type": "null"
-              },
-              {
                 "$ref": "#/components/schemas/JsonPathDialect",
                 "description": "JSONPath dialect: `rfc9535` (default) or `jayway` (WireMock: `=~`, `in`, `nin`, `length()`,\nfilters applied to objects)."
+              },
+              {
+                "type": "null"
               }
             ]
           },
           "value": {
             "oneOf": [
               {
-                "type": "null"
+                "$ref": "#/components/schemas/StringMatcher"
               },
               {
-                "$ref": "#/components/schemas/StringMatcher"
+                "type": "null"
               }
             ]
           },
           "valueBody": {
             "oneOf": [
               {
-                "type": "null"
-              },
-              {
                 "$ref": "#/components/schemas/BodyMatcher",
                 "description": "A body matcher applied to each node selected by jsonPath or xpath; objects and arrays are matched as\ntheir JSON text (WireMock `matchesJsonPath` with `equalToJson`, `matchesJsonSchema`, `equalToXml`)."
+              },
+              {
+                "type": "null"
               }
             ]
           },
@@ -11963,10 +11963,10 @@
           "delay": {
             "oneOf": [
               {
-                "type": "null"
+                "$ref": "#/components/schemas/Delay"
               },
               {
-                "$ref": "#/components/schemas/Delay"
+                "type": "null"
               }
             ]
           },
@@ -11984,10 +11984,10 @@
           "hmac": {
             "oneOf": [
               {
-                "type": "null"
+                "$ref": "#/components/schemas/HmacSignature"
               },
               {
-                "$ref": "#/components/schemas/HmacSignature"
+                "type": "null"
               }
             ]
           }
@@ -12189,11 +12189,11 @@
           "startFrom": {
             "oneOf": [
               {
-                "type": "null"
-              },
-              {
                 "$ref": "#/components/schemas/StartFrom",
                 "description": "Kafka: `latest` (default) or `earliest`."
+              },
+              {
+                "type": "null"
               }
             ]
           },
@@ -12235,10 +12235,10 @@
           "reply": {
             "oneOf": [
               {
-                "type": "null"
+                "$ref": "#/components/schemas/ChaosReply"
               },
               {
-                "$ref": "#/components/schemas/ChaosReply"
+                "type": "null"
               }
             ]
           },
@@ -12312,44 +12312,44 @@
           "rcptTo": {
             "oneOf": [
               {
-                "type": "null"
-              },
-              {
                 "$ref": "#/components/schemas/StringMatcher",
                 "description": "Stages `rcpt`, `data`, `provider`."
+              },
+              {
+                "type": "null"
               }
             ]
           },
           "mailFrom": {
             "oneOf": [
               {
-                "type": "null"
-              },
-              {
                 "$ref": "#/components/schemas/StringMatcher",
                 "description": "Stages `mail`, `rcpt`, `data`, `provider`."
+              },
+              {
+                "type": "null"
               }
             ]
           },
           "authUser": {
             "oneOf": [
               {
-                "type": "null"
-              },
-              {
                 "$ref": "#/components/schemas/StringMatcher",
                 "description": "Stages `auth`, `mail`, `rcpt`, `data`; a session without AUTH has no user."
+              },
+              {
+                "type": "null"
               }
             ]
           },
           "provider": {
             "oneOf": [
               {
-                "type": "null"
-              },
-              {
                 "$ref": "#/components/schemas/StringMatcher",
                 "description": "Stage `provider`: the provider name (`ses`, `sendgrid`, ...)."
+              },
+              {
+                "type": "null"
               }
             ]
           }
@@ -12424,10 +12424,10 @@
           "delay": {
             "oneOf": [
               {
-                "type": "null"
+                "$ref": "#/components/schemas/Delay"
               },
               {
-                "$ref": "#/components/schemas/Delay"
+                "type": "null"
               }
             ]
           },
@@ -12448,10 +12448,10 @@
           "fault": {
             "oneOf": [
               {
-                "type": "null"
+                "$ref": "#/components/schemas/Fault"
               },
               {
-                "$ref": "#/components/schemas/Fault"
+                "type": "null"
               }
             ]
           },
@@ -13036,10 +13036,10 @@
           "lognormal": {
             "oneOf": [
               {
-                "type": "null"
+                "$ref": "#/components/schemas/LogNormalDelay"
               },
               {
-                "$ref": "#/components/schemas/LogNormalDelay"
+                "type": "null"
               }
             ]
           }
@@ -13355,10 +13355,10 @@
           "delay": {
             "oneOf": [
               {
-                "type": "null"
+                "$ref": "#/components/schemas/Delay"
               },
               {
-                "$ref": "#/components/schemas/Delay"
+                "type": "null"
               }
             ]
           },
@@ -13476,30 +13476,30 @@
           "operationName": {
             "oneOf": [
               {
-                "type": "null"
+                "$ref": "#/components/schemas/StringMatcher"
               },
               {
-                "$ref": "#/components/schemas/StringMatcher"
+                "type": "null"
               }
             ]
           },
           "query": {
             "oneOf": [
               {
-                "type": "null"
+                "$ref": "#/components/schemas/StringMatcher"
               },
               {
-                "$ref": "#/components/schemas/StringMatcher"
+                "type": "null"
               }
             ]
           },
           "rootField": {
             "oneOf": [
               {
-                "type": "null"
+                "$ref": "#/components/schemas/StringMatcher"
               },
               {
-                "$ref": "#/components/schemas/StringMatcher"
+                "type": "null"
               }
             ]
           }
@@ -13628,11 +13628,11 @@
           "messageCount": {
             "oneOf": [
               {
-                "type": "null"
-              },
-              {
                 "$ref": "#/components/schemas/CountMatcher",
                 "description": "The number of request messages."
+              },
+              {
+                "type": "null"
               }
             ]
           },
@@ -13695,11 +13695,11 @@
           "status": {
             "oneOf": [
               {
-                "type": "null"
-              },
-              {
                 "$ref": "#/components/schemas/GrpcStatus",
                 "description": "End the call with this status after the messages."
+              },
+              {
+                "type": "null"
               }
             ]
           }
@@ -13742,11 +13742,11 @@
           "status": {
             "oneOf": [
               {
-                "type": "null"
-              },
-              {
                 "$ref": "#/components/schemas/GrpcStatus",
                 "description": "The status that ends the call; `OK` when absent."
+              },
+              {
+                "type": "null"
               }
             ]
           },
@@ -13770,11 +13770,11 @@
           "compression": {
             "oneOf": [
               {
-                "type": "null"
-              },
-              {
                 "$ref": "#/components/schemas/GrpcCompression",
                 "description": "`gzip` or `identity`: compression of the response messages. By default the response uses the\nrequest's `grpc-encoding` when the client accepts it."
+              },
+              {
+                "type": "null"
               }
             ]
           }
@@ -14050,10 +14050,10 @@
           "message": {
             "oneOf": [
               {
-                "type": "null"
+                "$ref": "#/components/schemas/ComposeRequest"
               },
               {
-                "$ref": "#/components/schemas/ComposeRequest"
+                "type": "null"
               }
             ]
           },
@@ -14351,22 +14351,22 @@
           "grpc": {
             "oneOf": [
               {
-                "type": "null"
-              },
-              {
                 "$ref": "#/components/schemas/GrpcCallInfo",
                 "description": "gRPC call details: kind, final status and message counts. For gRPC calls `body` holds the request\nmessage as JSON (a JSON array of messages for client-streaming and bidirectional calls) and\n`responseBody` the response message (a JSON array for server-streaming and bidirectional calls)."
+              },
+              {
+                "type": "null"
               }
             ]
           },
           "fault": {
             "oneOf": [
               {
-                "type": "null"
-              },
-              {
                 "$ref": "#/components/schemas/InjectedFault",
                 "description": "The fault or delay FastMock injected on purpose into this response; absent when nothing was\ninjected. A stub that simply answers with a 5xx status is not a fault."
+              },
+              {
+                "type": "null"
               }
             ]
           }
@@ -14940,10 +14940,10 @@
           "providerExtras": {
             "oneOf": [
               {
-                "type": "null"
+                "$ref": "#/components/schemas/ProviderExtras"
               },
               {
-                "$ref": "#/components/schemas/ProviderExtras"
+                "type": "null"
               }
             ]
           }
@@ -14984,11 +14984,11 @@
           "entry": {
             "oneOf": [
               {
-                "type": "null"
-              },
-              {
                 "$ref": "#/components/schemas/MailEntry",
                 "description": "`message.received`: the message's summary."
+              },
+              {
+                "type": "null"
               }
             ]
           }
@@ -15094,62 +15094,62 @@
           "from": {
             "oneOf": [
               {
-                "type": "null"
+                "$ref": "#/components/schemas/StringMatcher"
               },
               {
-                "$ref": "#/components/schemas/StringMatcher"
+                "type": "null"
               }
             ]
           },
           "to": {
             "oneOf": [
               {
-                "type": "null"
+                "$ref": "#/components/schemas/StringMatcher"
               },
               {
-                "$ref": "#/components/schemas/StringMatcher"
+                "type": "null"
               }
             ]
           },
           "cc": {
             "oneOf": [
               {
-                "type": "null"
+                "$ref": "#/components/schemas/StringMatcher"
               },
               {
-                "$ref": "#/components/schemas/StringMatcher"
+                "type": "null"
               }
             ]
           },
           "subject": {
             "oneOf": [
               {
-                "type": "null"
+                "$ref": "#/components/schemas/StringMatcher"
               },
               {
-                "$ref": "#/components/schemas/StringMatcher"
+                "type": "null"
               }
             ]
           },
           "text": {
             "oneOf": [
               {
-                "type": "null"
-              },
-              {
                 "$ref": "#/components/schemas/StringMatcher",
                 "description": "The text body (HTML converted when there is no text part)."
+              },
+              {
+                "type": "null"
               }
             ]
           },
           "html": {
             "oneOf": [
               {
-                "type": "null"
-              },
-              {
                 "$ref": "#/components/schemas/StringMatcher",
                 "description": "The HTML body as written."
+              },
+              {
+                "type": "null"
               }
             ]
           },
@@ -15172,43 +15172,43 @@
           "attachmentName": {
             "oneOf": [
               {
-                "type": "null"
-              },
-              {
                 "$ref": "#/components/schemas/StringMatcher",
                 "description": "One attachment's file name."
+              },
+              {
+                "type": "null"
               }
             ]
           },
           "label": {
             "oneOf": [
               {
-                "type": "null"
-              },
-              {
                 "$ref": "#/components/schemas/StringMatcher",
                 "description": "One label."
+              },
+              {
+                "type": "null"
               }
             ]
           },
           "source": {
             "oneOf": [
               {
-                "type": "null"
-              },
-              {
                 "$ref": "#/components/schemas/StringMatcher",
                 "description": "`smtp`, `provider` or `inject`."
+              },
+              {
+                "type": "null"
               }
             ]
           },
           "provider": {
             "oneOf": [
               {
-                "type": "null"
+                "$ref": "#/components/schemas/StringMatcher"
               },
               {
-                "$ref": "#/components/schemas/StringMatcher"
+                "type": "null"
               }
             ]
           }
@@ -15674,11 +15674,11 @@
           "error": {
             "oneOf": [
               {
-                "type": "null"
-              },
-              {
                 "$ref": "#/components/schemas/McpErrorDef",
                 "description": "Answer with this JSON-RPC error instead of a result."
+              },
+              {
+                "type": "null"
               }
             ]
           }
@@ -15980,53 +15980,53 @@
           "source": {
             "oneOf": [
               {
-                "type": "null"
-              },
-              {
                 "$ref": "#/components/schemas/StringMatcher",
                 "description": "The name of the capture source."
+              },
+              {
+                "type": "null"
               }
             ]
           },
           "protocol": {
             "oneOf": [
               {
-                "type": "null"
+                "$ref": "#/components/schemas/MessageProtocol"
               },
               {
-                "$ref": "#/components/schemas/MessageProtocol"
+                "type": "null"
               }
             ]
           },
           "topic": {
             "oneOf": [
               {
-                "type": "null"
-              },
-              {
                 "$ref": "#/components/schemas/StringMatcher",
                 "description": "Kafka or MQTT topic, AMQP routing key."
+              },
+              {
+                "type": "null"
               }
             ]
           },
           "exchange": {
             "oneOf": [
               {
-                "type": "null"
+                "$ref": "#/components/schemas/StringMatcher"
               },
               {
-                "$ref": "#/components/schemas/StringMatcher"
+                "type": "null"
               }
             ]
           },
           "key": {
             "oneOf": [
               {
-                "type": "null"
-              },
-              {
                 "$ref": "#/components/schemas/StringMatcher",
                 "description": "Kafka record key."
+              },
+              {
+                "type": "null"
               }
             ]
           },
@@ -16053,10 +16053,10 @@
           "contentType": {
             "oneOf": [
               {
-                "type": "null"
+                "$ref": "#/components/schemas/StringMatcher"
               },
               {
-                "$ref": "#/components/schemas/StringMatcher"
+                "type": "null"
               }
             ]
           },
@@ -16424,10 +16424,10 @@
           "filename": {
             "oneOf": [
               {
-                "type": "null"
+                "$ref": "#/components/schemas/StringMatcher"
               },
               {
-                "$ref": "#/components/schemas/StringMatcher"
+                "type": "null"
               }
             ]
           },
@@ -16615,20 +16615,20 @@
           "request": {
             "oneOf": [
               {
-                "type": "null"
+                "$ref": "#/components/schemas/RequestRecord"
               },
               {
-                "$ref": "#/components/schemas/RequestRecord"
+                "type": "null"
               }
             ]
           },
           "response": {
             "oneOf": [
               {
-                "type": "null"
+                "$ref": "#/components/schemas/ResponseRecord"
               },
               {
-                "$ref": "#/components/schemas/ResponseRecord"
+                "type": "null"
               }
             ]
           },
@@ -16991,10 +16991,10 @@
           "recording": {
             "oneOf": [
               {
-                "type": "null"
+                "$ref": "#/components/schemas/Recording"
               },
               {
-                "$ref": "#/components/schemas/Recording"
+                "type": "null"
               }
             ]
           }
@@ -17141,10 +17141,10 @@
           "graphql": {
             "oneOf": [
               {
-                "type": "null"
+                "$ref": "#/components/schemas/GraphQlMatcher"
               },
               {
-                "$ref": "#/components/schemas/GraphQlMatcher"
+                "type": "null"
               }
             ]
           },
@@ -17160,10 +17160,10 @@
           "host": {
             "oneOf": [
               {
-                "type": "null"
+                "$ref": "#/components/schemas/StringMatcher"
               },
               {
-                "$ref": "#/components/schemas/StringMatcher"
+                "type": "null"
               }
             ]
           },
@@ -17184,10 +17184,10 @@
           "basicAuth": {
             "oneOf": [
               {
-                "type": "null"
+                "$ref": "#/components/schemas/BasicAuth"
               },
               {
-                "$ref": "#/components/schemas/BasicAuth"
+                "type": "null"
               }
             ]
           },
@@ -17209,32 +17209,32 @@
           "multipartMatchingType": {
             "oneOf": [
               {
-                "type": "null"
+                "$ref": "#/components/schemas/MultipartMatchingType"
               },
               {
-                "$ref": "#/components/schemas/MultipartMatchingType"
+                "type": "null"
               }
             ]
           },
           "mcp": {
             "oneOf": [
               {
-                "type": "null"
-              },
-              {
                 "$ref": "#/components/schemas/McpMatcher",
                 "description": "Matches an MCP call (JSON-RPC `tools/call`, `resources/read` or another method) posted to this\npath; the path then serves a mocked MCP server built from such stubs."
+              },
+              {
+                "type": "null"
               }
             ]
           },
           "grpc": {
             "oneOf": [
               {
-                "type": "null"
-              },
-              {
                 "$ref": "#/components/schemas/GrpcMatcher",
                 "description": "Matchers over the messages of a gRPC call: their count, every message, any message, the last one."
+              },
+              {
+                "type": "null"
               }
             ]
           }
@@ -17347,30 +17347,30 @@
           "delay": {
             "oneOf": [
               {
-                "type": "null"
+                "$ref": "#/components/schemas/Delay"
               },
               {
-                "$ref": "#/components/schemas/Delay"
+                "type": "null"
               }
             ]
           },
           "fault": {
             "oneOf": [
               {
-                "type": "null"
+                "$ref": "#/components/schemas/Fault"
               },
               {
-                "$ref": "#/components/schemas/Fault"
+                "type": "null"
               }
             ]
           },
           "proxy": {
             "oneOf": [
               {
-                "type": "null"
+                "$ref": "#/components/schemas/ProxyDef"
               },
               {
-                "$ref": "#/components/schemas/ProxyDef"
+                "type": "null"
               }
             ]
           },
@@ -17386,21 +17386,21 @@
           "websocket": {
             "oneOf": [
               {
-                "type": "null"
+                "$ref": "#/components/schemas/WebSocketDef"
               },
               {
-                "$ref": "#/components/schemas/WebSocketDef"
+                "type": "null"
               }
             ]
           },
           "grpc": {
             "oneOf": [
               {
-                "type": "null"
-              },
-              {
                 "$ref": "#/components/schemas/GrpcResponseDef",
                 "description": "gRPC answer: stream messages, final status with details, trailers, replies of a bidirectional stream."
+              },
+              {
+                "type": "null"
               }
             ]
           },
@@ -17419,10 +17419,10 @@
           "chunkedDribbleDelay": {
             "oneOf": [
               {
-                "type": "null"
+                "$ref": "#/components/schemas/ChunkedDribbleDelay"
               },
               {
-                "$ref": "#/components/schemas/ChunkedDribbleDelay"
+                "type": "null"
               }
             ]
           }
@@ -17688,10 +17688,10 @@
           "overrides": {
             "oneOf": [
               {
-                "type": "null"
+                "$ref": "#/components/schemas/ServiceOverrides"
               },
               {
-                "$ref": "#/components/schemas/ServiceOverrides"
+                "type": "null"
               }
             ]
           },
@@ -17815,11 +17815,11 @@
           "request": {
             "oneOf": [
               {
-                "type": "null"
-              },
-              {
                 "$ref": "#/components/schemas/RequestPattern",
                 "description": "Only entries matching this request pattern."
+              },
+              {
+                "type": "null"
               }
             ]
           },
@@ -18289,10 +18289,10 @@
           "not": {
             "oneOf": [
               {
-                "type": "null"
+                "$ref": "#/components/schemas/StringMatcher"
               },
               {
-                "$ref": "#/components/schemas/StringMatcher"
+                "type": "null"
               }
             ]
           },
@@ -18323,20 +18323,20 @@
           "truncateExpected": {
             "oneOf": [
               {
-                "type": "null"
+                "$ref": "#/components/schemas/DateTruncation"
               },
               {
-                "$ref": "#/components/schemas/DateTruncation"
+                "type": "null"
               }
             ]
           },
           "truncateActual": {
             "oneOf": [
               {
-                "type": "null"
+                "$ref": "#/components/schemas/DateTruncation"
               },
               {
-                "$ref": "#/components/schemas/DateTruncation"
+                "type": "null"
               }
             ]
           },
@@ -18414,10 +18414,10 @@
           "responseMode": {
             "oneOf": [
               {
-                "type": "null"
+                "$ref": "#/components/schemas/ResponseMode"
               },
               {
-                "$ref": "#/components/schemas/ResponseMode"
+                "type": "null"
               }
             ]
           },
@@ -18447,10 +18447,10 @@
           "scenario": {
             "oneOf": [
               {
-                "type": "null"
+                "$ref": "#/components/schemas/ScenarioRule"
               },
               {
-                "$ref": "#/components/schemas/ScenarioRule"
+                "type": "null"
               }
             ]
           },
@@ -18476,11 +18476,11 @@
           "mcp": {
             "oneOf": [
               {
-                "type": "null"
-              },
-              {
                 "$ref": "#/components/schemas/McpDef",
                 "description": "How the stub appears in a mocked MCP server (`tools/list`, `resources/list`) and an optional\nJSON-RPC error answer; needs `request.mcp`."
+              },
+              {
+                "type": "null"
               }
             ]
           },
@@ -19279,10 +19279,10 @@
           "match": {
             "oneOf": [
               {
-                "type": "null"
+                "$ref": "#/components/schemas/StringMatcher"
               },
               {
-                "$ref": "#/components/schemas/StringMatcher"
+                "type": "null"
               }
             ]
           },

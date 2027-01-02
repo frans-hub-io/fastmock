@@ -49,7 +49,7 @@ fn entry(m: &CapturedMessage) -> StoreResult<Value> {
     Ok(clean(v))
 }
 
-fn push_spaces(qb: &mut QueryBuilder<'_, Postgres>, spaces: &SpaceFilter) {
+fn push_spaces(qb: &mut QueryBuilder<Postgres>, spaces: &SpaceFilter) {
     match spaces {
         SpaceFilter::Any => {
             qb.push(" and true");

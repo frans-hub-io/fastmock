@@ -27,7 +27,7 @@ function readStored(): string | null {
   }
 }
 
-let current: string | null = readStored();
+let current = readStored();
 let session = false;
 const unauthorizedListeners = new Set<Listener>();
 

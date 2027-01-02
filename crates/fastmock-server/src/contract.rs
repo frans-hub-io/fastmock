@@ -838,7 +838,7 @@ async fn run_async_case(app: &AppState, input: &RunInput, case: &AsyncCase) -> O
         }
     };
     let avro = match &case.avro_schema {
-        Some(s) => match apache_avro::Schema::parse(s) {
+        Some(s) => match apache_avro::Schema::parse(s.clone()) {
             Ok(x) => Some(x),
             Err(e) => {
                 result
