@@ -145,14 +145,13 @@ pub async fn auth_config(State(app): State<AppState>) -> Json<AuthConfig> {
 #[utoipa::path(
     get, path = "/__admin/auth/login", tag = "auth", operation_id = "login",
     summary = "Start SSO sign-in",
-    description = "No authentication. Redirects the browser to the identity provider (authorization code flow with `state`, `nonce` and PKCE S256) and sets a short-lived login cookie that ties the callback to this browser. The pending login is kept for 10 minutes in the shared hot store.",
+    description = "No authentication. Redirects the browser to the identity provider (authorization code flow with `state`, `nonce` and PKCE S256) and sets a short-lived login cookie that ties the callback to this browser. The pending login is an encrypted part of that cookie, valid for 10 minutes; the server stores nothing.",
     params(LoginQuery),
     responses(
         (status = 302, description = "Redirect to the identity provider"),
         (status = 400, description = "`return` is not a relative path under /ui/", body = ErrorBody),
         (status = 404, description = "SSO is not configured", body = ErrorBody),
-        (status = 429, description = "Too many sign-in attempts on this replica", body = ErrorBody),
-        (status = 503, description = "The identity provider has not been discovered yet, or the session store is unavailable", body = ErrorBody),
+        (status = 503, description = "The identity provider has not been discovered yet", body = ErrorBody),
     ),
     security(())
 )]
@@ -174,27 +173,22 @@ pub async fn login(State(app): State<AppState>, Query(q): Query<LoginQuery>) -> 
             "SSO is not available yet: the identity provider has not been reached",
         );
     };
-    if !oidc.admit_login() {
-        login_result("rate_limited");
-        return error(StatusCode::TOO_MANY_REQUESTS, "too many sign-in attempts");
-    }
     let state = random_secret();
-    let browser = random_secret();
     let pending = PendingLogin {
         nonce: random_secret(),
         verifier: random_secret(),
         return_to,
-        browser: session::digest(&browser),
+        browser: String::new(),
     };
-    if let Err(e) = session::put_pending(app.stores.hot.as_ref(), &state, &pending).await {
-        metrics::counter!("fastmock_store_errors_total", "store" => "sessions").increment(1);
-        tracing::error!(error = %e, "storing a pending login failed");
-        return error(StatusCode::SERVICE_UNAVAILABLE, "session store unavailable");
-    }
+    let now = chrono::Utc::now().timestamp();
+    let Some(sealed) = oidc.seal.seal(&state, &pending, now) else {
+        login_result("unavailable");
+        return error(StatusCode::SERVICE_UNAVAILABLE, "SSO is not available");
+    };
     let url = oidc.authorization_url(&provider, &state, &pending);
     redirect(
         url.as_str(),
-        &[oidc.cookie(oidc.login_cookie_name(), &browser, session::LOGIN_TTL)],
+        &[oidc.cookie(oidc.login_cookie_name(), &sealed, session::LOGIN_TTL)],
     )
 }
 
@@ -206,6 +200,10 @@ fn failed_login(oidc: &Oidc, code: &'static str) -> Response {
 }
 
 async fn audit_failure(app: &AppState, name: Option<&str>, reason: &str) {
+    let limited = |o: &std::sync::Arc<Oidc>| !o.audits_unknown_failure();
+    if name.is_none() && app.oidc.as_ref().is_some_and(limited) {
+        return;
+    }
     let p = Principal::from_bindings(
         name.unwrap_or("unknown"),
         PrincipalKind::User,
@@ -235,8 +233,9 @@ pub async fn callback(
         return not_configured();
     };
     let hot = app.stores.hot.as_ref();
-    let pending = match q.state.as_deref() {
-        Some(s) => match session::take_pending(hot, s).await {
+    let cookie = super::cookie_value(&headers, oidc.login_cookie_name());
+    let pending = match q.state.as_deref().zip(cookie) {
+        Some((s, c)) => match session::take_pending(hot, (&oidc.seal, &oidc.used), s, c).await {
             Ok(p) => p,
             Err(e) => {
                 metrics::counter!("fastmock_store_errors_total", "store" => "sessions")
@@ -250,16 +249,9 @@ pub async fn callback(
     };
     let Some(pending) = pending else {
         login_result("invalid_state");
-        tracing::warn!(target: "audit", "sign-in callback rejected: unknown, used or expired state");
+        tracing::warn!(target: "audit", "sign-in callback rejected: unknown, used or expired state, or another browser");
         return failed_login(&oidc, "invalid_state");
     };
-    let browser_ok = super::cookie_value(&headers, oidc.login_cookie_name())
-        .is_some_and(|b| session::digest(b) == pending.browser);
-    if !browser_ok {
-        login_result("invalid_state");
-        tracing::warn!(target: "audit", "sign-in callback rejected: the login cookie does not match the state");
-        return failed_login(&oidc, "invalid_state");
-    }
     if let Some(e) = q.error.as_deref() {
         let code: String = e
             .chars()
@@ -282,7 +274,14 @@ pub async fn callback(
         login_result("invalid_state");
         return failed_login(&oidc, "invalid_state");
     };
-    let (id_token, access_token) = match oidc.exchange(&provider, code, &pending.verifier).await {
+    let Some(turn) = oidc.exchange_turn().await else {
+        login_result("unavailable");
+        tracing::warn!("too many sign-ins at once: one ended without a token request");
+        return failed_login(&oidc, "unavailable");
+    };
+    let exchanged = oidc.exchange(&provider, code, &pending.verifier).await;
+    drop(turn);
+    let (id_token, access_token) = match exchanged {
         Ok(t) => t,
         Err(e) => {
             login_result("token_error");

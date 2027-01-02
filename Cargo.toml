@@ -49,12 +49,12 @@ tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["json", "env-filter"] }
 uuid = { version = "1", features = ["v4", "v7", "serde"] }
 utoipa = { version = "6", features = ["chrono", "uuid", "preserve_order", "axum_extras"] }
-franshub-access = { git = "https://github.com/frans-hub-io/franshub-platform", rev = "91e3665990904da015cbfe93692b2ae98f1b7586" }
-franshub-auth = { git = "https://github.com/frans-hub-io/franshub-platform", rev = "91e3665990904da015cbfe93692b2ae98f1b7586" }
-franshub-http = { git = "https://github.com/frans-hub-io/franshub-platform", rev = "91e3665990904da015cbfe93692b2ae98f1b7586" }
-franshub-observe = { git = "https://github.com/frans-hub-io/franshub-platform", rev = "91e3665990904da015cbfe93692b2ae98f1b7586" }
-franshub-oidc = { git = "https://github.com/frans-hub-io/franshub-platform", rev = "91e3665990904da015cbfe93692b2ae98f1b7586" }
-franshub-redact = { git = "https://github.com/frans-hub-io/franshub-platform", rev = "91e3665990904da015cbfe93692b2ae98f1b7586" }
+franshub-access = { git = "https://github.com/frans-hub-io/franshub-platform", rev = "5eab673d84620f8f7dd51b7e1d386b2ff0ec9eab" }
+franshub-auth = { git = "https://github.com/frans-hub-io/franshub-platform", rev = "5eab673d84620f8f7dd51b7e1d386b2ff0ec9eab" }
+franshub-http = { git = "https://github.com/frans-hub-io/franshub-platform", rev = "5eab673d84620f8f7dd51b7e1d386b2ff0ec9eab" }
+franshub-observe = { git = "https://github.com/frans-hub-io/franshub-platform", rev = "5eab673d84620f8f7dd51b7e1d386b2ff0ec9eab" }
+franshub-oidc = { git = "https://github.com/frans-hub-io/franshub-platform", rev = "5eab673d84620f8f7dd51b7e1d386b2ff0ec9eab" }
+franshub-redact = { git = "https://github.com/frans-hub-io/franshub-platform", rev = "5eab673d84620f8f7dd51b7e1d386b2ff0ec9eab" }
 fastmock-core = { path = "crates/fastmock-core" }
 fastmock-store = { path = "crates/fastmock-store" }
 fastmock-kafka = { path = "crates/fastmock-kafka" }

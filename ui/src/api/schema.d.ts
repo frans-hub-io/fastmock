@@ -146,7 +146,7 @@ export interface paths {
         };
         /**
          * Start SSO sign-in
-         * @description No authentication. Redirects the browser to the identity provider (authorization code flow with `state`, `nonce` and PKCE S256) and sets a short-lived login cookie that ties the callback to this browser. The pending login is kept for 10 minutes in the shared hot store.
+         * @description No authentication. Redirects the browser to the identity provider (authorization code flow with `state`, `nonce` and PKCE S256) and sets a short-lived login cookie that ties the callback to this browser. The pending login is an encrypted part of that cookie, valid for 10 minutes; the server stores nothing.
          */
         get: operations["login"];
         put?: never;
@@ -4952,16 +4952,7 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorBody"];
                 };
             };
-            /** @description Too many sign-in attempts on this replica */
-            429: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["ErrorBody"];
-                };
-            };
-            /** @description The identity provider has not been discovered yet, or the session store is unavailable */
+            /** @description The identity provider has not been discovered yet */
             503: {
                 headers: {
                     [name: string]: unknown;
