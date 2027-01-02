@@ -120,18 +120,20 @@ impl H {
         (r.status().as_u16(), r.text().await.unwrap())
     }
 
-    async fn journal(&self, n: usize) -> Vec<Value> {
+    /// The journal once it has an entry of `path`. Entries are written in order, so those of earlier
+    /// requests are there too.
+    async fn journal_with(&self, path: &str) -> Vec<Value> {
         for _ in 0..100 {
             let (_, v) = self
                 .admin(reqwest::Method::GET, "/requests?limit=200", None)
                 .await;
             let l = v["requests"].as_array().cloned().unwrap_or_default();
-            if l.len() >= n {
+            if l.iter().any(|e| e["path"] == path) {
                 return l;
             }
             tokio::time::sleep(Duration::from_millis(50)).await;
         }
-        panic!("journal never reached {n} entries");
+        panic!("no journal entry of {path}");
     }
 }
 
@@ -365,7 +367,7 @@ async fn an_mcp_client_uses_a_mocked_mcp_server() {
             )
             .await;
         assert_eq!(st, 200, "{label}: {b}");
-        let entries = h.journal(10).await;
+        let entries = h.journal_with("/plain").await;
         let methods: Vec<String> = entries
             .iter()
             .filter(|e| e["path"] == "/mcp")
