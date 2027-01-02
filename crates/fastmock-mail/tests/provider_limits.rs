@@ -21,6 +21,7 @@ fn call(
     let h = headers();
     let b = serde_json::to_vec(body).unwrap();
     f(&Request {
+        room: None,
         headers: &h,
         query: "",
         body: &b,
@@ -32,6 +33,7 @@ fn call(
 fn mailgun(form: &[FormPart], max_bytes: usize, mime: bool) -> Result<Parsed, Fail> {
     providers::mailgun::parse(
         &Request {
+            room: None,
             headers: &[],
             query: "",
             body: b"",

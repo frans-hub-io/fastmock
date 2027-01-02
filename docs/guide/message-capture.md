@@ -40,7 +40,7 @@ to: `FASTMOCK_KAFKA_*` ([Kafka](kafka.md#server-settings)), `FASTMOCK_MQTT_*` an
 | `FASTMOCK_CAPTURE_MAX_SOURCES` | `50` | Sources in total (configuration and API), 1..1000. |
 | `FASTMOCK_CAPTURE_MAX_MESSAGES` | `1000` | Messages kept per source, oldest dropped first, 1..100000. A source may ask for fewer (`maxMessages`). |
 | `FASTMOCK_CAPTURE_MAX_MESSAGE_BYTES` | `1048576` | Body bytes kept per message; longer bodies are cut and marked `truncated` (`size` keeps the full length). At most 16 MiB. |
-| `FASTMOCK_CAPTURE_MAX_BYTES` | `268435456` (256 MiB) | Bytes of all stored messages (bodies, topics, keys, headers and properties); beyond it the oldest messages are removed. 1 MiB to 1 TiB. |
+| `FASTMOCK_CAPTURE_MAX_BYTES` | `268435456` (256 MiB); in memory mode 3/32 of the memory limit | Bytes of all stored messages (bodies, topics, keys, headers and properties); beyond it the oldest messages are removed. 1 MiB to 1 TiB. |
 | `FASTMOCK_CAPTURE_MAX_SPACE_BYTES` | a quarter of `FASTMOCK_CAPTURE_MAX_BYTES` | Bytes of the stored messages of one space, and of the global area; beyond it the oldest messages of that space are removed. At least 64 KiB, at most `FASTMOCK_CAPTURE_MAX_BYTES`. |
 | `FASTMOCK_CAPTURE_MAX_AGE` | `24h` | Messages older than this are removed once a minute. |
 | `FASTMOCK_CAPTURE_KAFKA_TOPICS` | none | Allow-list of topics sources may read: names, `prefix*`, or `*` for every topic. |
@@ -407,7 +407,7 @@ replicas it reads the store again every 500 ms. With `FASTMOCK_STORAGE=memory` t
 | messages per source | 1000, oldest dropped first (`FASTMOCK_CAPTURE_MAX_MESSAGES`, or the source's `maxMessages`) |
 | body bytes per message | 1 MiB, longer bodies cut and marked `truncated` (`FASTMOCK_CAPTURE_MAX_MESSAGE_BYTES`) |
 | age | 24 hours (`FASTMOCK_CAPTURE_MAX_AGE`), removed once a minute |
-| stored bytes | 256 MiB in all (`FASTMOCK_CAPTURE_MAX_BYTES`), 64 MiB per space and for the global area (`FASTMOCK_CAPTURE_MAX_SPACE_BYTES`); the oldest messages are removed first, also those of deleted sources |
+| stored bytes | 256 MiB in all, in memory mode 3/32 of the memory limit (`FASTMOCK_CAPTURE_MAX_BYTES`), a quarter of it per space and for the global area (`FASTMOCK_CAPTURE_MAX_SPACE_BYTES`); the oldest messages are removed first, also those of deleted sources |
 | topic, key, headers and properties per message | 64 KiB together; topics and keys up to 4 KiB, at most 100 headers, header and property values up to 8 KiB; what does not fit is dropped and the message marked `truncated` |
 | topics, filters or binding keys per source | 20 |
 | buffered messages per source | 4096 messages and 16 MiB (at least two messages of the largest size) between the broker and the store, counted after cutting; beyond, messages are dropped and counted in `dropped` |

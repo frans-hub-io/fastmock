@@ -44,6 +44,11 @@ pub trait JournalStore: Send + Sync {
     async fn count(&self, filter: &JournalFilter) -> StoreResult<i64>;
     async fn clear(&self, spaces: &SpaceFilter) -> StoreResult<u64>;
     async fn purge_older_than(&self, at: DateTime<Utc>) -> StoreResult<u64>;
+    /// Deletes the oldest entries of every space whose journal grew past `max_bytes`; a store that
+    /// bounds itself has nothing to do.
+    async fn purge_over(&self, _max_bytes: u64) -> StoreResult<u64> {
+        Ok(0)
+    }
     async fn get(&self, id: i64) -> StoreResult<Option<JournalEntry>> {
         let all = self
             .query(&JournalFilter {

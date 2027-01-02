@@ -5,10 +5,9 @@
 //! `-ERR [SYS/TEMP]`, IMAP `* BYE`), the rest get a grace period. Every listener runs the same accept
 //! loop ([`serve_connections`]).
 
-use std::collections::HashMap;
 use std::future::Future;
-use std::net::{IpAddr, SocketAddr};
-use std::sync::{Arc, Mutex};
+use std::net::SocketAddr;
+use std::sync::Arc;
 use std::time::Duration;
 
 use anyhow::Context;
@@ -24,78 +23,12 @@ use tokio::task::JoinSet;
 
 use crate::access::Permission;
 use crate::auth::Principal;
+use crate::limits::{ConnectionLimits, Refused};
 use crate::state::AppState;
 use crate::tokens::{Lookup, looks_managed, principal_of};
 
 /// How long open sessions may take to finish after the shutdown signal.
 pub const DRAIN: Duration = Duration::from_secs(20);
-
-/// Why a connection was refused.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Busy {
-    Global,
-    PerIp,
-}
-
-/// Connections open over all mail listeners, in total and per client address.
-pub struct ConnectionLimits {
-    max: usize,
-    max_per_ip: usize,
-    state: Mutex<(usize, HashMap<IpAddr, usize>)>,
-}
-
-/// A held connection slot; dropping it frees the slot.
-pub struct ConnectionSlot {
-    limits: Arc<ConnectionLimits>,
-    ip: IpAddr,
-}
-
-impl Drop for ConnectionSlot {
-    fn drop(&mut self) {
-        let mut s = self.limits.state.lock().unwrap_or_else(|e| e.into_inner());
-        s.0 = s.0.saturating_sub(1);
-        if let Some(n) = s.1.get_mut(&self.ip) {
-            *n -= 1;
-            if *n == 0 {
-                s.1.remove(&self.ip);
-            }
-        }
-        metrics::gauge!("fastmock_mail_connections").set(s.0 as f64);
-    }
-}
-
-impl ConnectionLimits {
-    pub fn new(max: usize, max_per_ip: usize) -> Arc<Self> {
-        Arc::new(Self {
-            max,
-            max_per_ip,
-            state: Mutex::new((0, HashMap::new())),
-        })
-    }
-
-    pub fn acquire(self: &Arc<Self>, ip: IpAddr) -> Result<ConnectionSlot, Busy> {
-        let mut s = self.state.lock().unwrap_or_else(|e| e.into_inner());
-        if s.0 >= self.max {
-            return Err(Busy::Global);
-        }
-        let n = s.1.entry(ip).or_insert(0);
-        if *n >= self.max_per_ip {
-            return Err(Busy::PerIp);
-        }
-        *n += 1;
-        s.0 += 1;
-        metrics::gauge!("fastmock_mail_connections").set(s.0 as f64);
-        Ok(ConnectionSlot {
-            limits: self.clone(),
-            ip,
-        })
-    }
-
-    /// Open connections.
-    pub fn open(&self) -> usize {
-        self.state.lock().unwrap_or_else(|e| e.into_inner()).0
-    }
-}
 
 /// AUTH with a managed token: valid, and allowed `mail:write` in the global area or in the space named
 /// like the AUTH user; every recipient must route to an area where it holds `mail:write`. As an
@@ -251,7 +184,13 @@ pub async fn start(
     ));
     let mut l = MailListeners {
         addrs: Vec::new(),
-        limits: ConnectionLimits::new(cfg.max_connections, cfg.max_connections_per_ip),
+        limits: ConnectionLimits::new(
+            "fastmock_mail_connections",
+            "",
+            cfg.max_connections,
+            cfg.max_connections_per_ip,
+            app.cfg.limits.proxy_cidrs.clone(),
+        ),
         tasks: JoinSet::new(),
     };
     let ls = &cfg.listeners;
@@ -352,8 +291,8 @@ pub async fn serve_connections<F, Fut>(
             Ok(s) => s,
             Err(b) => {
                 let reason = match b {
-                    Busy::Global => "connections",
-                    Busy::PerIp => "connections_per_ip",
+                    Refused::Global => "connections",
+                    Refused::PerIp => "connections_per_ip",
                 };
                 metrics::counter!("fastmock_mail_rejected_total", "reason" => reason).increment(1);
                 tracing::warn!(peer = %peer.ip(), reason, "mail connection refused: limit reached");

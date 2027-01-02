@@ -654,9 +654,11 @@ To require authentication, set `FASTMOCK_MAIL_SMTP_REQUIRE_AUTH=true`. `MAIL` wi
 With required authentication, `CRAM-MD5` is not offered (`AUTH PLAIN LOGIN`). Wrong credentials answer
 `535 5.7.8 Authentication credentials invalid`; after `FASTMOCK_MAIL_MAX_AUTH_FAILURES` (3) failures the
 connection is closed with `421 4.7.0 Too many failed authentication attempts; closing connection`. Failed logins
-are also counted per client address and per user name across connections (and replicas):
-after `FASTMOCK_MAIL_LOGIN_FAILURE_LIMIT` (5) failures within 5 minutes, logins from that address or for that user
-are refused for 30 seconds, doubling with each further failure up to 15 minutes, whatever the password. The same
+are also counted across connections (and replicas): after `FASTMOCK_MAIL_LOGIN_FAILURE_LIMIT` (5) failures of one
+client address for one user within 5 minutes, passwords for that user from that address are refused for 30 seconds,
+doubling with each further failure up to 15 minutes. Many failures (ten times the limit) for one user or from one
+address also block that user or address, but not clients that logged in with the same name from the same address
+before. Managed tokens are always checked. The same
 counters apply to IMAP and POP3. Test suites that check wrong passwords many times can raise the limit or set it
 to `0`.
 
@@ -666,7 +668,7 @@ to `0`.
 |---|---|---|---|
 | message size (advertised as `SIZE`) | 10 MiB | `FASTMOCK_MAIL_MAX_MESSAGE_BYTES` | `552 5.3.4 Message size exceeds fixed maximum message size`; a `BDAT` chunk larger than the limit also closes the connection |
 | recipients per message | 100 | `FASTMOCK_MAIL_MAX_RECIPIENTS` | `452 4.5.3 Too many recipients` |
-| message data being received by all sessions together | 128 MiB, at least four times the message size | none | `452 4.3.1 Insufficient system storage, try again later` for the message that does not fit; clients retry later |
+| message data being received | a share of the [in-flight budget](../operations/configuration.md#request-limits-and-timeouts) | `FASTMOCK_MAX_INFLIGHT_BODY_BYTES` | `452 4.3.1 Insufficient system storage, try again later` for the message that does not fit; clients retry later |
 | command line | 4096 bytes | `FASTMOCK_MAIL_MAX_LINE_BYTES` | `500 5.5.2 Line too long` |
 | wait for the next command | 30 s | `FASTMOCK_MAIL_IDLE_TIMEOUT` | `421 4.4.2 Timeout waiting for the client; closing connection` |
 | wait for the next DATA or BDAT chunk | 60 s | `FASTMOCK_MAIL_DATA_TIMEOUT` | same |
@@ -761,7 +763,7 @@ curl -s -X PUT "localhost:9090/__admin/mail/mailboxes/support@billing.example.te
 The password is 1 to 1024 bytes without control characters; only a salted PBKDF2 hash is stored, and the audit
 event `mail.mailbox.password.set` names the address only. `DELETE` on the same path removes it. Wrong credentials
 are answered after a short delay; after `FASTMOCK_MAIL_MAX_AUTH_FAILURES` (3) failures the connection closes, and
-failed logins count towards `FASTMOCK_MAIL_LOGIN_FAILURE_LIMIT` per client address and user name (see
+failed logins count towards `FASTMOCK_MAIL_LOGIN_FAILURE_LIMIT` (see
 [Authentication](#authentication)). At most two password hashes are checked at a time per server.
 
 When a certificate is configured, logins need TLS first (STARTTLS, STLS or the implicit-TLS port) unless
@@ -1345,11 +1347,11 @@ The [web UI](ui.md) is getting a Mail page, shown when mail is enabled and the u
 | Limit | Value |
 |---|---|
 | messages kept per space (and in the global area) | 1000, oldest dropped first (`FASTMOCK_MAIL_MAX_MESSAGES`) |
-| raw bytes kept per space (and in the global area) | 256 MiB, oldest dropped first, the newest message always kept (`FASTMOCK_MAIL_MAX_BYTES`) |
+| raw bytes kept per space (and in the global area) | 256 MiB, oldest dropped first, the newest message always kept (`FASTMOCK_MAIL_MAX_BYTES`); in memory mode also 5/32 of the memory limit for all spaces together (`FASTMOCK_MAIL_MEMORY_BYTES`) |
 | mailboxes per space (and in the global area) | 10,000 (`FASTMOCK_MAIL_MAX_MAILBOXES`); empty mailboxes without a password are removed by retention |
 | mailbox list page | 1 to 1000 mailboxes (default 100) |
 | IMAP keywords | 32 per message, 64 bytes each |
-| failed logins per client address or user name | 5 in 5 minutes, then a backoff of 30 s to 15 min (`FASTMOCK_MAIL_LOGIN_FAILURE_LIMIT`) |
+| failed logins of one client address for one user | 5 in 5 minutes, then a backoff of 30 s to 15 min (`FASTMOCK_MAIL_LOGIN_FAILURE_LIMIT`) |
 | age of a message | 7 days (`FASTMOCK_MAIL_MAX_AGE`) |
 | message size, also for injected and provider messages | 10 MiB (`FASTMOCK_MAIL_MAX_MESSAGE_BYTES`, at most 512 MiB) |
 | MIME parsing | nesting depth 16, 500 parts; larger or malformed messages are kept raw and marked `unparsed` |

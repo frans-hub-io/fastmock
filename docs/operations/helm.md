@@ -160,7 +160,7 @@ helm uninstall fastmock -n mocks
 
 | Key | Default | Meaning |
 |---|---|---|
-| `image.repository` | `fastmock` | Server image repository. |
+| `image.repository` | `docker.io/franshub/fastmock` | Server image repository. |
 | `image.tag` | `""` (chart `appVersion`) | Image tag. Pin a version or digest in production. |
 | `image.pullPolicy` | `IfNotPresent` | |
 | `imagePullSecrets` | `[]` | List of `{name: ...}` for the FastMock pods. |
@@ -245,14 +245,19 @@ helm uninstall fastmock -n mocks
 | `journal.retention` | `24h` | `FASTMOCK_JOURNAL_RETENTION` |
 | `journal.maxBodyBytes` | `65536` | `FASTMOCK_JOURNAL_MAX_BODY_BYTES` |
 | `journal.queue` | `2048` | `FASTMOCK_JOURNAL_QUEUE` |
+| `journal.maxBytes` | `""` (server default) | `FASTMOCK_JOURNAL_MAX_BYTES`: the whole journal in memory mode, the journal of each space with PostgreSQL. |
 | `journal.scanTimeout` | `10s` | `FASTMOCK_JOURNAL_SCAN_TIMEOUT` |
 | `journal.scanMaxWork` | `4294967296` | `FASTMOCK_JOURNAL_SCAN_MAX_WORK` |
 | `journal.scanConcurrency` | `2` | `FASTMOCK_JOURNAL_SCAN_CONCURRENCY` |
 | `limits.maxBodyBytes` | `10485760` | `FASTMOCK_MAX_BODY_BYTES` |
-| `limits.maxInflightBodyBytes` | `134217728` | `FASTMOCK_MAX_INFLIGHT_BODY_BYTES` (128 MiB, sized for the 512Mi memory limit) |
+| `limits.maxInflightBodyBytes` | `""` (a quarter of `resources.limits.memory`) | `FASTMOCK_MAX_INFLIGHT_BODY_BYTES`. The render fails when this and the other memory values that are set (`journal.maxBytes`, `mail.limits.memoryBytes`, `messaging.capture.limits.maxBytes` in memory mode) do not fit the memory limit. |
+| `limits.maxConnections`, `.maxConnectionsPerIp` | `""` (derived from the memory limit: 8,192 and 4,096 with 512Mi) | `FASTMOCK_MAX_CONNECTIONS`, `FASTMOCK_MAX_CONNECTIONS_PER_IP` |
+| `limits.maxHeaderBytes` | `65536` | `FASTMOCK_MAX_HEADER_BYTES` |
+| `limits.proxyCidrs` | `[]` | `FASTMOCK_PROXY_CIDRS`: list of the addresses of load balancers, gateways or ingress controllers in front of FastMock. |
 | `limits.maxDelay` | `15m` | `FASTMOCK_MAX_DELAY` |
 | `limits.recordingMaxStubs` | `1000` | `FASTMOCK_RECORDING_MAX_STUBS` |
 | `limits.headerReadTimeout` | `30s` | `FASTMOCK_HEADER_READ_TIMEOUT` |
+| `grpc.reflection` | `true` | `FASTMOCK_GRPC_REFLECTION`; `false` stops the data port from listing the uploaded services. |
 | `messaging.kafka.bootstrap` | `[]` | `FASTMOCK_KAFKA_BOOTSTRAP` of an external cluster (`host:port`). Not with `kafka.enabled`. |
 | `messaging.kafka.securityProtocol` | `""` (plaintext) | `plaintext`, `ssl`, `sasl_plaintext` or `sasl_ssl`. |
 | `messaging.kafka.sasl.mechanism`, `.username` | `""` | `PLAIN`, `SCRAM-SHA-256` or `SCRAM-SHA-512`, and the user. |
@@ -275,11 +280,11 @@ helm uninstall fastmock -n mocks
 | `messaging.amqp.allowedExchanges`, `.declareExchanges` | `[]`, `false` | `FASTMOCK_AMQP_ALLOWED_EXCHANGES`, `FASTMOCK_AMQP_DECLARE_EXCHANGES`. |
 | `messaging.capture.enabled` | `false` | `FASTMOCK_CAPTURE_ENABLED`: [message capture](../guide/message-capture.md). |
 | `messaging.capture.sources` | `[]` | Sources from the configuration (`name`, `protocol`, `space`, `topics`, `exchange`, `bindingKeys`, `qos`, `startFrom`, `maxMessages`, `enabled`, `description`), rendered into the ConfigMap `<fullname>-capture` and read through `FASTMOCK_CAPTURE_SOURCES_FILE`; pods restart when they change. |
-| `messaging.capture.limits.maxSources`, `.maxMessages`, `.maxMessageBytes`, `.maxBytes`, `.maxAge` | `50`, `1000`, `1048576`, `268435456`, `24h` | `FASTMOCK_CAPTURE_MAX_*`. |
+| `messaging.capture.limits.maxSources`, `.maxMessages`, `.maxMessageBytes`, `.maxBytes`, `.maxAge` | `50`, `1000`, `1048576`, `""` (256 MiB; in memory mode derived from the memory limit), `24h` | `FASTMOCK_CAPTURE_MAX_*`. |
 | `messaging.capture.limits.maxSpaceBytes` | unset (a quarter of `maxBytes`) | `FASTMOCK_CAPTURE_MAX_SPACE_BYTES`: stored bytes per space. |
 | `messaging.capture.allowedKafkaTopics`, `.allowedMqttTopics`, `.allowedAmqpExchanges` | `[]` | `FASTMOCK_CAPTURE_KAFKA_TOPICS`, `_MQTT_TOPICS`, `_AMQP_EXCHANGES`: what capture sources may read (names, `prefix*` or `*`). Empty: only the sources in `messaging.capture.sources`; sources created through the API need the list of their protocol. Spaces narrow them with `access.spaces[].capture` ([Access control](#access-control)). |
 | `kafka.enabled` | `false` | Install the CloudPirates `kafka` chart (one broker, KRaft) and connect FastMock to it with SASL/PLAIN. |
-| `kafka.auth.existingSecret` | `""` (the Kafka chart generates `<release>-kafka`) | Secret with `client-password`, `inter-broker-password` and `controller-password`. Without it the Kafka chart generates random passwords once, keeps them across upgrades and FastMock reads `client-password` from that Secret. |
+| `kafka.auth.existingSecret` | `""` (the Kafka chart generates `<release>-kafka`) | Secret with `client-password`, `inter-broker-password` and `controller-password`. Without it the Kafka chart generates random passwords, keeps those it finds in the cluster on an upgrade, and FastMock reads `client-password` from that Secret. Tools that only render templates (`helm template`, Argo CD) do not see the cluster and would get new passwords every time: set `existingSecret` with them. |
 | `kafka.auth.clientUser` | `fastmock` | SASL user FastMock connects as. |
 | `kafka.image.registry`, `.repository`, `.tag` | chart default: `docker.io`, `apache/kafka`, `4.4.0` pinned by digest | Official `apache/kafka` image; override all three for a mirror. |
 | `kafka.serviceAccount.create`, `.name`, `.annotations` | `true`, `""` (`<release>-kafka`), `{}` | Dedicated ServiceAccount for the broker; set `create: false` and `name` to use an existing one. |
@@ -306,8 +311,9 @@ request is processed.
 | `mail.allowPlaintextAuth` | `false` | `FASTMOCK_MAIL_ALLOW_PLAINTEXT_AUTH`. |
 | `mail.limits.maxMessageBytes`, `.maxRecipients`, `.maxMessages`, `.maxAge` | `10485760`, `100`, `1000`, `7d` | `FASTMOCK_MAIL_MAX_MESSAGE_BYTES`, `_MAX_RECIPIENTS`, `_MAX_MESSAGES`, `_MAX_AGE`. |
 | `mail.limits.maxBytes`, `.maxMailboxes` | `268435456`, `10000` | `FASTMOCK_MAIL_MAX_BYTES` (raw bytes kept per space, at least `maxMessageBytes`), `_MAX_MAILBOXES` (mailboxes per space). |
+| `mail.limits.memoryBytes` | `""` (derived from the memory limit) | `FASTMOCK_MAIL_MEMORY_BYTES`: messages of all spaces together in memory mode. |
 | `mail.limits.maxConnections`, `.maxConnectionsPerIp`, `.maxAuthFailures` | `256`, `32`, `3` | `FASTMOCK_MAIL_MAX_CONNECTIONS`, `_MAX_CONNECTIONS_PER_IP`, `_MAX_AUTH_FAILURES`. |
-| `mail.limits.loginFailureLimit` | `5` | `FASTMOCK_MAIL_LOGIN_FAILURE_LIMIT`: failed logins per client address and per user name within 5 minutes before logins are refused for a backoff; `0` turns it off. |
+| `mail.limits.loginFailureLimit` | `5` | `FASTMOCK_MAIL_LOGIN_FAILURE_LIMIT`: failed logins of one client address for one user within 5 minutes before its passwords are refused for a backoff; `0` turns it off. |
 | `mail.limits.idleTimeout`, `.dataTimeout`, `.sessionTimeout`, `.imapIdleTimeout` | `30s`, `60s`, `10m`, `30m` | `FASTMOCK_MAIL_IDLE_TIMEOUT`, `_DATA_TIMEOUT`, `_SESSION_TIMEOUT`, `_IMAP_IDLE_TIMEOUT`. |
 | `mail.service.type`, `.annotations` | `ClusterIP`, `{}` | The `<fullname>-mail` Service. |
 | `networkPolicy.mailFrom` | `[]` (any) | `from` peers allowed on the mail ports. |
@@ -740,6 +746,23 @@ start-up: after rotating it, `kubectl rollout restart deploy/<fullname>`.
 
 ## Upgrade notes
 
+- **FastMock 0.2.0** changes defaults; check these before upgrading:
+  - The memory for open requests, the journal, mail and captured messages follows `resources.limits.memory` instead
+    of fixed sizes. In memory mode less is kept with the default 512Mi: the journal 64 MiB, mail 80 MiB and captured
+    messages 48 MiB in all. Raise the memory limit to keep more. Values that do not fit the limit fail the render.
+    With an explicit `limits.maxInflightBodyBytes` the old size stays.
+  - With PostgreSQL the journal of each space keeps at most 4 GiB; the first minutes after the upgrade may delete
+    older entries. `journal.maxBytes: 0` keeps everything inside the retention.
+  - Connections are limited, in total and per client address, and a client address gets half of the in-flight budget.
+    When clients come through a load balancer, gateway or proxy, list its addresses in `limits.proxyCidrs`.
+  - Request headers over 64 KiB are refused (`limits.maxHeaderBytes`), and a WebSocket upgrade may have a body of at
+    most 64 KiB.
+  - The default images are `docker.io/franshub/fastmock` and `docker.io/franshub/fastmock-operator`. An
+    installation that used the short names with images loaded into the nodes sets `image.repository: fastmock`
+    (operator chart: `image.repository: fastmock-operator`, `server.image.repository: fastmock`). `FastMock`
+    resources with `spec.image` need its repository in `server.allowedImagePrefixes`, or as the default image.
+  - Status reasons of the operator: a missing Secret or ConfigMap now gives `SecretNotAllowed` or
+    `ConfigMapNotAllowed`, like one without the label.
 - **NetworkPolicy on the admin port**: with `networkPolicy.enabled` and an empty `networkPolicy.adminFrom`, the
   admin port now accepts connections only from pods in the release namespace (before: from anywhere). Add
   Prometheus, the Gateway and test runners of other namespaces to `adminFrom` before upgrading.

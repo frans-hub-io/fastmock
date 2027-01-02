@@ -3,6 +3,7 @@ use std::hash::{DefaultHasher, Hash, Hasher};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
+use fastmock_core::yaml::{Bounds, from_str_bounded, json_from_str_bounded};
 use futures::StreamExt;
 use k8s_openapi::api::apps::v1::Deployment;
 use k8s_openapi::api::core::v1::{ConfigMap, Secret, Service, ServiceAccount};
@@ -10,7 +11,7 @@ use k8s_openapi::api::policy::v1::PodDisruptionBudget;
 use k8s_openapi::apimachinery::pkg::apis::meta::v1::ObjectMeta;
 use kube::api::{Api, DeleteParams, DynamicObject, Patch, PatchParams, Preconditions};
 use kube::core::{ApiResource, GroupVersionKind, PartialObjectMeta};
-use kube::runtime::controller::Action;
+use kube::runtime::controller::{self, Action};
 use kube::runtime::finalizer::{Event, finalizer};
 use kube::runtime::reflector::ObjectRef;
 use kube::runtime::{Controller, WatchStreamExt, reflector, watcher};
@@ -27,6 +28,7 @@ use crate::crd::{
 use crate::manifests::{self, MANAGER};
 use crate::policy::{
     ALLOW_MOUNT_LABEL, ImagePolicy, denied_env_keys, referenced_secrets, secret_allowed,
+    use_problem,
 };
 
 pub const FINALIZER: &str = "fastmock.franshub.io/stubs";
@@ -474,33 +476,47 @@ async fn check_secrets(
     secrets: &Api<Secret>,
     spec: &FastMockSpec,
 ) -> Result<Option<(&'static str, String)>, Error> {
-    let mut missing = vec![];
     let mut denied = vec![];
     for (field, name) in referenced_secrets(spec) {
         match secrets.get_opt(&name).await? {
-            None => missing.push(format!("{field}={name}")),
-            Some(s) if !secret_allowed(s.metadata.labels.as_ref()) => {
-                denied.push(format!("{field}={name}"))
+            Some(s) if secret_allowed(s.metadata.labels.as_ref()) => {
+                if let Some(p) = use_problem(s.metadata.annotations.as_ref(), &field, spec) {
+                    return Ok(Some(("SecretNotAllowed", format!("{field}={name}: {p}"))));
+                }
             }
-            Some(_) => {}
+            _ => denied.push(format!("{field}={name}")),
         }
     }
-    if !denied.is_empty() {
-        return Ok(Some((
-            "SecretNotAllowed",
-            format!(
-                "referenced Secrets must carry the label {ALLOW_MOUNT_LABEL}=true: {}",
-                denied.join(", ")
-            ),
-        )));
+    if denied.is_empty() {
+        return Ok(None);
     }
-    if !missing.is_empty() {
-        return Ok(Some((
-            "SecretNotFound",
-            format!("referenced Secrets not found: {}", missing.join(", ")),
-        )));
-    }
-    Ok(None)
+    Ok(Some((
+        "SecretNotAllowed",
+        format!(
+            "referenced Secrets must exist and carry the label {ALLOW_MOUNT_LABEL}=true: {}",
+            denied.join(", ")
+        ),
+    )))
+}
+
+/// A referenced ConfigMap when it exists and carries the label; a status does not tell which is missing.
+async fn labelled_config_map(
+    cms: &Api<ConfigMap>,
+    name: &str,
+    field: &str,
+) -> Result<Result<ConfigMap, (&'static str, String)>, Error> {
+    Ok(cms
+        .get_opt(name)
+        .await?
+        .filter(|cm| secret_allowed(cm.metadata.labels.as_ref()))
+        .ok_or_else(|| {
+            (
+                "ConfigMapNotAllowed",
+                format!(
+                    "referenced ConfigMaps must exist and carry the label {ALLOW_MOUNT_LABEL}=true: {field}{name}"
+                ),
+            )
+        }))
 }
 
 /// The CA ConfigMap of `spec.oidc`: present, labelled for mounting, with the key.
@@ -515,27 +531,16 @@ async fn check_oidc_ca(
     else {
         return Ok(None);
     };
-    Ok(match cms.get_opt(&r.name).await? {
-        None => Some((
-            "ConfigMapNotFound",
-            format!(
-                "referenced ConfigMap not found: oidc.caConfigMapRef={}",
-                r.name
-            ),
-        )),
-        Some(cm) if !secret_allowed(cm.metadata.labels.as_ref()) => Some((
-            "ConfigMapNotAllowed",
-            format!(
-                "referenced ConfigMaps must carry the label {ALLOW_MOUNT_LABEL}=true: oidc.caConfigMapRef={}",
-                r.name
-            ),
-        )),
-        Some(cm) if !cm.data.as_ref().is_some_and(|d| d.contains_key(&r.key)) => Some((
-            "ConfigMapNotFound",
-            format!("ConfigMap {} has no key {}", r.name, r.key),
-        )),
-        Some(_) => None,
-    })
+    Ok(
+        match labelled_config_map(cms, &r.name, "oidc.caConfigMapRef=").await? {
+            Err(e) => Some(e),
+            Ok(cm) if !cm.data.as_ref().is_some_and(|d| d.contains_key(&r.key)) => Some((
+                "ConfigMapNotFound",
+                format!("ConfigMap {} has no key {}", r.name, r.key),
+            )),
+            Ok(_) => None,
+        },
+    )
 }
 
 /// The OIDC client secret of a `FastMock`: `Ok(None)` without `spec.oidc`, otherwise a digest of the
@@ -595,29 +600,18 @@ async fn access_file(
         return Ok(Ok(None));
     };
     let r = &a.config_map_ref;
-    Ok(match cms.get_opt(&r.name).await? {
-        None => Err((
-            "ConfigMapNotFound",
-            format!(
-                "referenced ConfigMap not found: access.configMapRef={}",
-                r.name
-            ),
-        )),
-        Some(cm) if !secret_allowed(cm.metadata.labels.as_ref()) => Err((
-            "ConfigMapNotAllowed",
-            format!(
-                "referenced ConfigMaps must carry the label {ALLOW_MOUNT_LABEL}=true: access.configMapRef={}",
-                r.name
-            ),
-        )),
-        Some(cm) => match cm.data.and_then(|d| d.get(&r.key).cloned()) {
-            Some(doc) => Ok(Some(doc)),
-            None => Err((
-                "ConfigMapNotFound",
-                format!("ConfigMap {} has no key {}", r.name, r.key),
-            )),
+    Ok(
+        match labelled_config_map(cms, &r.name, "access.configMapRef=").await? {
+            Err(e) => Err(e),
+            Ok(cm) => match cm.data.and_then(|d| d.get(&r.key).cloned()) {
+                Some(doc) => Ok(Some(doc)),
+                None => Err((
+                    "ConfigMapNotFound",
+                    format!("ConfigMap {} has no key {}", r.name, r.key),
+                )),
+            },
         },
-    })
+    )
 }
 
 async fn reconcile_server_inner(ms: &FastMock, ctx: &Ctx) -> Result<Action, Error> {
@@ -884,21 +878,9 @@ async fn document(ctx: &Ctx, ns: &str, src: &DocumentSource) -> Result<String, E
         .as_ref()
         .ok_or_else(|| Error::Spec("set inline or configMapRef".into()))?;
     let cms: Api<ConfigMap> = Api::namespaced(ctx.client.clone(), ns);
-    let Some(cm) = cms.get_opt(&r.name).await? else {
-        return Err(Error::Refused(
-            "ConfigMapNotFound",
-            format!("referenced ConfigMap not found: {}", r.name),
-        ));
-    };
-    if !secret_allowed(cm.metadata.labels.as_ref()) {
-        return Err(Error::Refused(
-            "ConfigMapNotAllowed",
-            format!(
-                "referenced ConfigMaps must carry the label {ALLOW_MOUNT_LABEL}=true: {}",
-                r.name
-            ),
-        ));
-    }
+    let cm = labelled_config_map(&cms, &r.name, "")
+        .await?
+        .map_err(|(reason, msg)| Error::Refused(reason, msg))?;
     cm.data.and_then(|d| d.get(&r.key).cloned()).ok_or_else(|| {
         Error::Refused(
             "ConfigMapNotFound",
@@ -941,6 +923,21 @@ fn space_param(space: Option<&str>) -> String {
     space.map(|s| format!("space={s}")).unwrap_or_default()
 }
 
+/// What a document of a `MockApi` may expand into; the operator works for all namespaces at once.
+const DOCUMENT_BOUNDS: Bounds = Bounds {
+    values: 200_000,
+    text: 4 * 1024 * 1024,
+};
+
+fn wiremock_document(doc: &str) -> Result<Value, Error> {
+    let parsed = if doc.trim_start().starts_with(['{', '[']) {
+        json_from_str_bounded(doc, DOCUMENT_BOUNDS)
+    } else {
+        from_str_bounded(doc, DOCUMENT_BOUNDS)
+    };
+    parsed.map_err(|e| Error::Spec(format!("wiremock: {e}")))
+}
+
 async fn resolve_inputs(ctx: &Ctx, ns: &str, spec: &MockApiSpec) -> Result<ApiInputs, Error> {
     let space = effective_space(ctx.space_from_namespace, ns, spec.space.as_deref())?;
     let openapi = match &spec.openapi {
@@ -954,11 +951,7 @@ async fn resolve_inputs(ctx: &Ctx, ns: &str, spec: &MockApiSpec) -> Result<ApiIn
     let wiremock = match &spec.wiremock {
         Some(w) => {
             let doc = document(ctx, ns, w).await?;
-            Some(if doc.trim_start().starts_with(['{', '[']) {
-                serde_json::from_str(&doc).map_err(|e| Error::Spec(format!("wiremock: {e}")))?
-            } else {
-                serde_yaml_ng::from_str(&doc).map_err(|e| Error::Spec(format!("wiremock: {e}")))?
-            })
+            Some(wiremock_document(&doc)?)
         }
         None => None,
     };
@@ -1715,6 +1708,11 @@ where
     }
 }
 
+/// Few resources at a time, so their documents fit the memory together.
+fn controller_config() -> controller::Config {
+    controller::Config::default().concurrency(8)
+}
+
 pub async fn run(ctx: Arc<Ctx>, namespace: Option<String>) {
     let client = ctx.client.clone();
     let servers: Api<FastMock> = api_in(&client, &namespace);
@@ -1762,6 +1760,7 @@ pub async fn run(ctx: Arc<Ctx>, namespace: Option<String>) {
             )
         })
         .shutdown_on_signal()
+        .with_config(controller_config())
         .run(reconcile_server, error_policy, ctx.clone())
         .for_each(|r| async move {
             if let Err(e) = r {
@@ -1787,6 +1786,7 @@ pub async fn run(ctx: Arc<Ctx>, namespace: Option<String>) {
             },
         )
         .shutdown_on_signal()
+        .with_config(controller_config())
         .run(reconcile_api, error_policy, ctx.clone())
         .for_each(|r| async move {
             if let Err(e) = r {
@@ -2000,6 +2000,23 @@ mod tests {
             }))),
             None
         );
+    }
+
+    #[test]
+    fn wiremock_documents_are_bounded() {
+        assert!(wiremock_document("{\"mappings\": []}").unwrap()["mappings"].is_array());
+        assert!(wiremock_document("mappings:\n  - id: a\n").unwrap()["mappings"].is_array());
+        let n = 2000;
+        let doc = format!(
+            "a: &a [{}]\nb: [{}]\n",
+            vec!["0"; n].join(","),
+            vec!["*a"; n].join(",")
+        );
+        assert!(
+            matches!(wiremock_document(&doc), Err(Error::Spec(m)) if m.contains("too many values"))
+        );
+        let doc = format!("[{}]", vec!["0"; 300_000].join(","));
+        assert!(matches!(wiremock_document(&doc), Err(Error::Spec(_))));
     }
 
     #[test]

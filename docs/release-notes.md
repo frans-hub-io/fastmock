@@ -15,6 +15,32 @@
   `FASTMOCK_JOURNAL_SCAN_TIMEOUT` everywhere.
 - **Mail view.** The message frame of the web UI has its own content security policy, and remote images of every
   element are blocked until you ask for them.
+- **Memory follows the container limit.** Open requests, gRPC calls, WebSocket sessions and mail sessions share one
+  budget, a quarter of the memory limit; one client address gets at most half of it. Work that finds no room for
+  10 seconds is refused (`503`, `RESOURCE_EXHAUSTED`, close code `1013`, SMTP `452`). The journal, mail and captured
+  messages in memory mode have their own parts. New settings: `FASTMOCK_MEMORY_LIMIT_BYTES`,
+  `FASTMOCK_JOURNAL_QUEUE_BYTES`, `FASTMOCK_MAIL_MEMORY_BYTES`. The chart refuses values that do not fit
+  `resources.limits.memory`. See [Configuration](operations/configuration.md#memory-and-connections).
+- **Connection limits** in total and per client address on the data and admin ports (`FASTMOCK_MAX_CONNECTIONS`,
+  `FASTMOCK_ADMIN_MAX_CONNECTIONS`, `..._PER_IP`), request headers up to 64 KiB (`FASTMOCK_MAX_HEADER_BYTES`), and
+  `FASTMOCK_PROXY_CIDRS` for load balancers in front. New metrics `fastmock_connections` and
+  `fastmock_connections_refused_total`.
+- **Journal size.** `FASTMOCK_JOURNAL_MAX_BYTES` bounds the journal in bytes: in memory mode an eighth of the memory
+  limit, shared fairly between spaces; with PostgreSQL 4 GiB per space.
+- **Mail logins.** Failed logins are counted per client address and user together. Clients that logged in before keep
+  access while another address is refused, and managed tokens are never blocked.
+- **YAML** of imports, access files and `MockApi` resources may expand to a bounded number of values and bytes of
+  text. The operator reconciles at most eight resources of a kind at a time.
+- **Operator: Secrets for one purpose.** The annotations `fastmock.franshub.io/allowed-fields` and
+  `fastmock.franshub.io/allowed-issuers` on a Secret limit which field of a `FastMock` may use it and which OIDC
+  issuer may receive it. A missing Secret or ConfigMap is reported like an unlabelled one.
+- **Images and releases.** The charts and the operator use `docker.io/franshub/...` by default, base images are
+  pinned by digest, and a release needs a commit on `main` and never replaces a version published from another commit.
+- **Helm.** New values `limits.maxConnections`, `limits.maxConnectionsPerIp`, `limits.maxHeaderBytes`,
+  `limits.proxyCidrs`, `grpc.reflection`, `journal.maxBytes`, `mail.limits.memoryBytes`; the install notes tell when
+  the ports are open to the whole cluster or the operator works cluster-wide.
+- **Fixed.** A Kafka fetch with more records than one read takes no longer skips the rest.
+- **Fixed.** Kafka capture waits longer between attempts when a source fails right after it connected.
 
 ### Upgrading
 
@@ -33,6 +59,9 @@ table. Objects and sessions of 0.1.2 stay valid. Check these stricter defaults:
 - `POST /__admin/tokens` answers `409` or `429` above the limits of managed tokens (5000 active, 1000 per creator and per
   space, 500 per creator and hour by default).
 - Behind a proxy, set `FASTMOCK_ADMIN_TRUSTED_PROXIES` so that the sign-in tells clients apart.
+- With PostgreSQL the journal keeps at most 4 GiB per space. The first sweep after the upgrade deletes the oldest entries above
+  it; raise `FASTMOCK_JOURNAL_MAX_BYTES` before the upgrade to keep more.
+- The stricter defaults of the charts are in [Helm: upgrade notes](operations/helm.md#upgrade-notes).
 
 ## 0.1.2
 

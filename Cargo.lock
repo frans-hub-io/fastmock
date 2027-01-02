@@ -1542,6 +1542,7 @@ dependencies = [
  "anyhow",
  "axum",
  "chrono",
+ "fastmock-core",
  "futures",
  "hex",
  "k8s-openapi",

@@ -11,6 +11,7 @@ use axum::response::Response;
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD as B64;
 use bytes::{Buf, Bytes, BytesMut};
+use fastmock_core::budget::{Client, Hold};
 use fastmock_core::engine::GrpcPlan;
 use fastmock_core::grpc_model::{
     DEFAULT_GRPC_SENT, GrpcCompression, GrpcMessage, GrpcResponseDef, GrpcStatus,
@@ -23,12 +24,13 @@ use hyper::body::Frame;
 use prost::Message as _;
 use prost_reflect::{DescriptorPool, MethodDescriptor};
 use serde_json::{Value, json};
-use tokio::sync::{OwnedSemaphorePermit, mpsc, oneshot};
+use tokio::sync::{mpsc, oneshot};
 use tokio::time::Instant;
 use tracing::Instrument;
 
 use crate::dataplane::{StubHit, Unmatched};
 use crate::grpc::{Encoding, Outcome, Protocol};
+use crate::limits::{BODY_COPIES, REQUEST_BYTES};
 use crate::state::AppState;
 
 /// Marks a response that must not be journaled (server reflection).
@@ -230,6 +232,15 @@ fn failure(code: u32, message: impl Into<String>) -> Failure {
     }
 }
 
+/// Buffered bytes of a call that are part of its fixed share.
+const UNCOUNTED: usize = 2 * 1024;
+
+/// The end of a call for which there is no room.
+fn busy() -> Failure {
+    metrics::counter!("fastmock_requests_rejected_total", "reason" => "busy").increment(1);
+    failure(8, "server busy: too many large requests in flight")
+}
+
 /// Reads the length-prefixed messages of a request body with all limits applied.
 pub struct Incoming {
     body: Body,
@@ -248,6 +259,10 @@ pub struct Incoming {
     what: &'static str,
     /// The trailers that ended the stream, if any.
     pub trailers: Option<axum::http::HeaderMap>,
+    /// What the call holds: itself, the bytes read and the message handed out last.
+    hold: Hold,
+    base: usize,
+    last: usize,
 }
 
 fn decode_text(text: &mut Vec<u8>, out: &mut BytesMut) -> Result<(), ()> {
@@ -292,18 +307,43 @@ impl Incoming {
             ended: false,
             what: "request",
             trailers: None,
+            hold: crate::conn::client(&app.budget).nothing(),
+            base: REQUEST_BYTES,
+            last: 0,
+        }
+    }
+
+    /// The budget share the call is counted in.
+    pub(crate) fn client(&self) -> &Client {
+        self.hold.client()
+    }
+
+    fn need(&self) -> usize {
+        let n = self.buf.len() + self.text.as_ref().map_or(0, Vec::len) + self.last;
+        self.base + if n <= UNCOUNTED { 0 } else { n }
+    }
+
+    /// Counts what is held now, waiting a little for room.
+    async fn count(&mut self) -> Result<(), Failure> {
+        let need = self.need();
+        if need > self.hold.bytes() {
+            self.hold.grow(need).await.map_err(|_| busy())
+        } else {
+            self.hold.try_set(need).map_err(|_| busy())
         }
     }
 
     /// Reads the answer of an upstream gRPC server with the same limits.
     pub fn upstream(
         app: &AppState,
+        client: &Client,
         body: Body,
         encoding: Option<Encoding>,
         deadline: Instant,
     ) -> Self {
         let mut i = Self::new(app, body, Protocol::Grpc, encoding, deadline);
         i.what = "upstream response";
+        i.hold = client.nothing();
         i
     }
 
@@ -321,6 +361,7 @@ impl Incoming {
 
     /// The next message payload (decompressed), `None` at the end of the request stream.
     pub async fn next(&mut self) -> Result<Option<Bytes>, Failure> {
+        self.last = 0;
         loop {
             if self.buf.len() >= 5 {
                 let flag = self.buf[0];
@@ -342,6 +383,10 @@ impl Incoming {
                 if self.buf.len() >= 5 + len {
                     self.buf.advance(5);
                     let raw = self.buf.split_to(len).freeze();
+                    if self.buf.is_empty() {
+                        // Otherwise the stream keeps the buffer of its largest message.
+                        self.buf = BytesMut::new();
+                    }
                     let payload = if flag & 1 == 1 {
                         if self.encoding != Some(Encoding::Gzip) {
                             return Err(failure(
@@ -393,6 +438,8 @@ impl Incoming {
                             "stream_bytes",
                         ));
                     }
+                    self.last = payload.len();
+                    self.count().await?;
                     return Ok(Some(payload));
                 }
             }
@@ -405,6 +452,7 @@ impl Incoming {
                     Ok(None)
                 };
             }
+            self.count().await?;
             let now = Instant::now();
             if now >= self.deadline {
                 return Err(limit_hit(
@@ -743,7 +791,8 @@ pub async fn handle(app: &AppState, parts: Parts, body: Body) -> Response {
             );
         }
     };
-    let incoming = Incoming::new(app, body, protocol, encoding, deadline);
+    let mut incoming = Incoming::new(app, body, protocol, encoding, deadline);
+    incoming.base += BODY_COPIES * crate::dataplane::header_bytes(&parts.headers);
     if app.cfg.grpc_reflection && crate::grpc_reflection::is_reflection(&path) {
         drop(done);
         return reflection(app, protocol, req_ct, incoming).await;
@@ -793,7 +842,7 @@ async fn call(
         metrics::counter!("fastmock_grpc_stream_messages_total", "direction" => "in", "kind" => kind.label())
             .increment(n);
     };
-    let mut held: Vec<OwnedSemaphorePermit> = Vec::new();
+    let mut held = incoming.client().nothing();
     let mut raw: Vec<Bytes> = Vec::new();
     let body = match kind {
         Kind::Unary | Kind::ServerStreaming => {
@@ -815,19 +864,10 @@ async fn call(
             received(1);
             let values = crate::grpc::decoded_values(&method.input(), &first)
                 .min(crate::grpc::MAX_DECODED_VALUES + 1);
-            let permits =
-                (values.saturating_mul(DECODED_VALUE_BYTES) / 1024 + first.len() / 1024 + 1)
-                    .min(u32::MAX as usize) as u32;
-            match app.body_budget.clone().try_acquire_many_owned(permits) {
-                Ok(p) => held.push(p),
-                Err(_) => {
-                    metrics::counter!("fastmock_requests_rejected_total", "reason" => "busy")
-                        .increment(1);
-                    return early(Outcome::status(
-                        8,
-                        "server busy: too many large requests in flight",
-                    ));
-                }
+            let need = values.saturating_mul(DECODED_VALUE_BYTES) + first.len() + 1024;
+            if held.grow(need).await.is_err() {
+                let f = busy();
+                return early(Outcome::status(f.code, f.message));
             }
             let json = match crate::grpc::decode_message(&method, &first) {
                 Ok(j) => j,
@@ -853,16 +893,10 @@ async fn call(
                 received(1);
                 let values = crate::grpc::decoded_values(&method.input(), &payload)
                     .min(crate::grpc::MAX_DECODED_VALUES + 1);
-                let transient = (values.saturating_mul(DECODED_VALUE_BYTES) / 1024 + 1)
-                    .min(u32::MAX as usize) as u32;
-                let Ok(_decoding) = app.body_budget.clone().try_acquire_many_owned(transient)
-                else {
-                    metrics::counter!("fastmock_requests_rejected_total", "reason" => "busy")
-                        .increment(1);
-                    return early(Outcome::status(
-                        8,
-                        "server busy: too many large requests in flight",
-                    ));
+                let transient = values.saturating_mul(DECODED_VALUE_BYTES) + 1024;
+                let Ok(_decoding) = incoming.client().hold(transient).await else {
+                    let f = busy();
+                    return early(Outcome::status(f.code, f.message));
                 };
                 let json = match crate::grpc::decode_message(&method, &payload) {
                     Ok(j) => j,
@@ -870,17 +904,10 @@ async fn call(
                 };
                 let n = serde_json::to_vec(&json).map_or(0, |v| v.len()) + 1;
                 size += n;
-                let permits = ((n.saturating_mul(2) + payload.len()) / 1024 + 1) as u32;
-                match app.body_budget.clone().try_acquire_many_owned(permits) {
-                    Ok(p) => held.push(p),
-                    Err(_) => {
-                        metrics::counter!("fastmock_requests_rejected_total", "reason" => "busy")
-                            .increment(1);
-                        return early(Outcome::status(
-                            8,
-                            "server busy: too many large requests in flight",
-                        ));
-                    }
+                let need = held.bytes() + n.saturating_mul(2) + payload.len() + 1024;
+                if held.grow(need).await.is_err() {
+                    let f = busy();
+                    return early(Outcome::status(f.code, f.message));
                 }
                 log.with(|r| r.push_request(&json));
                 all.push(json);
@@ -915,27 +942,26 @@ async fn call(
         Some(app.cfg.listen.port()).filter(|p| *p != 0),
     );
     cr.grpc_call = true;
-    let proxied =
-        |target: crate::grpc_proxy::Target,
-         parts: Parts,
-         log: Arc<CallLog>,
-         done: oneshot::Sender<()>,
-         incoming: Incoming,
-         raw: Vec<Bytes>,
-         held: Vec<OwnedSemaphorePermit>| crate::grpc_proxy::ProxyCall {
-            target,
-            parts,
-            protocol,
-            req_ct: req_ct.map(String::from),
-            method: method.clone(),
-            kind,
-            log,
-            done,
-            incoming,
-            raw,
-            held,
-            request_body: cr.body.clone(),
-        };
+    let proxied = |target: crate::grpc_proxy::Target,
+                   parts: Parts,
+                   log: Arc<CallLog>,
+                   done: oneshot::Sender<()>,
+                   incoming: Incoming,
+                   raw: Vec<Bytes>,
+                   held: Hold| crate::grpc_proxy::ProxyCall {
+        target,
+        parts,
+        protocol,
+        req_ct: req_ct.map(String::from),
+        method: method.clone(),
+        kind,
+        log,
+        done,
+        incoming,
+        raw,
+        held,
+        request_body: cr.body.clone(),
+    };
     let r = match app.engine.handle(&cr).await {
         Ok(Some(r)) if r.proxy.is_some() => {
             let hit = StubHit {
@@ -980,8 +1006,22 @@ async fn call(
             return early(Outcome::status(13, format!("stub evaluation failed: {e}")));
         }
     };
-    drop(held);
     drop(raw);
+    let gzip_request = incoming.encoding == Some(Encoding::Gzip);
+    let deadline = incoming.deadline;
+    let (mut bidi, mut call) = (None, None);
+    match kind {
+        Kind::Bidi => bidi = Some(incoming),
+        // The request is read; only its share is kept.
+        _ => call = Some(incoming.hold),
+    }
+    // The request stays in the template context until the call ends.
+    let kept = cr.body.len().saturating_mul(3);
+    let _ = held.try_set(if kept <= UNCOUNTED {
+        0
+    } else {
+        kept.min(held.bytes())
+    });
     if !r.messages.is_empty() {
         app.brokers
             .publish_in_background(r.messages.clone(), Some(r.stub_id));
@@ -1008,10 +1048,7 @@ async fn call(
     let gzip = match plan.def.as_ref().and_then(|d| d.compression) {
         Some(GrpcCompression::Gzip) => Encoding::accepted_by_client(&parts.headers, Encoding::Gzip),
         Some(GrpcCompression::Identity) => false,
-        None => {
-            incoming.encoding == Some(Encoding::Gzip)
-                && Encoding::accepted_by_client(&parts.headers, Encoding::Gzip)
-        }
+        None => gzip_request && Encoding::accepted_by_client(&parts.headers, Encoding::Gzip),
     };
     let (tx, mut rx) = mpsc::channel::<Result<Frame<Bytes>, std::io::Error>>(16);
     let stream = futures::stream::poll_fn(move |cx| rx.poll_recv(cx));
@@ -1073,15 +1110,16 @@ async fn call(
         def: plan.def.unwrap_or_default(),
         json_body: plan.json_body,
         max_delay: app.cfg.max_delay,
-        deadline: incoming.deadline,
+        deadline,
     };
     tokio::spawn(
         async move {
+            let _held = (held, call.take());
             metrics::gauge!("fastmock_grpc_streams_active").increment(1.0);
-            match kind {
-                Kind::Unary | Kind::ClientStreaming => driver.single(out).await,
-                Kind::ServerStreaming => driver.server_stream(out).await,
-                Kind::Bidi => driver.bidi(out, incoming).await,
+            match (kind, bidi.take()) {
+                (Kind::ServerStreaming, _) => driver.server_stream(out).await,
+                (Kind::Bidi, Some(incoming)) => driver.bidi(out, incoming).await,
+                _ => driver.single(out).await,
             }
             metrics::gauge!("fastmock_grpc_streams_active").decrement(1.0);
             drop(done);
@@ -1336,6 +1374,13 @@ impl Driver {
                         Err(f) => return out.finish(Outcome::status(f.code, f.message)).await,
                     };
                     metrics::counter!("fastmock_grpc_stream_messages_total", "direction" => "in", "kind" => kind.label()).increment(1);
+                    let values = crate::grpc::decoded_values(&out.method.input(), &payload)
+                        .min(crate::grpc::MAX_DECODED_VALUES + 1);
+                    let size = values.saturating_mul(DECODED_VALUE_BYTES) + payload.len();
+                    let Ok(_decoding) = incoming.client().hold(size + 1024).await else {
+                        let f = busy();
+                        return out.finish(Outcome::status(f.code, f.message)).await;
+                    };
                     let json = match crate::grpc::decode_message(&out.method, &payload) {
                         Ok(j) => j,
                         Err(e) => return out.finish(Outcome::status(13, e)).await,
@@ -1390,6 +1435,9 @@ impl Driver {
     }
 }
 
+/// Largest reflection request; they only name a symbol or a file.
+const MAX_REFLECTION_REQUEST: usize = 64 * 1024;
+
 /// Server reflection: a bidirectional stream answering each request from the loaded descriptors.
 async fn reflection(
     app: &AppState,
@@ -1398,7 +1446,9 @@ async fn reflection(
     mut incoming: Incoming,
 ) -> Response {
     let pool = app.grpc.pool().await;
-    let (tx, mut rx) = mpsc::channel::<Result<Frame<Bytes>, std::io::Error>>(16);
+    incoming.max_message = incoming.max_message.min(MAX_REFLECTION_REQUEST);
+    let write_wait = app.cfg.grpc_stream_idle_timeout;
+    let (tx, mut rx) = mpsc::channel::<Result<Frame<Bytes>, std::io::Error>>(1);
     let stream = futures::stream::poll_fn(move |cx| rx.poll_recv(cx));
     let mut resp = Response::new(Body::new(StreamBody::new(stream)));
     if let Ok(v) = HeaderValue::from_str(protocol.content_type(req_ct)) {
@@ -1416,7 +1466,9 @@ async fn reflection(
                 } else {
                     b
                 };
-                tx.send(Ok(Frame::data(b))).await.is_ok()
+                tx.send_timeout(Ok(Frame::data(b)), write_wait)
+                    .await
+                    .is_ok()
             }
         };
         let outcome = loop {
@@ -1437,7 +1489,8 @@ async fn reflection(
         };
         match protocol {
             Protocol::Grpc => {
-                let _ = tx.send(Ok(Frame::trailers(outcome.header_map()))).await;
+                let trailers = Ok(Frame::trailers(outcome.header_map()));
+                let _ = tx.send_timeout(trailers, write_wait).await;
             }
             _ => {
                 send(outcome.web_frame()).await;

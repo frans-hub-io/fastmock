@@ -87,7 +87,28 @@ data:
   FASTMOCK_JOURNAL_MAX_BODY_BYTES: {{ .Values.journal.maxBodyBytes | int64 | quote }}
   FASTMOCK_MAX_BODY_BYTES: {{ .Values.limits.maxBodyBytes | int64 | quote }}
   FASTMOCK_MAX_DELAY: {{ .Values.limits.maxDelay | quote }}
-  FASTMOCK_MAX_INFLIGHT_BODY_BYTES: {{ .Values.limits.maxInflightBodyBytes | int64 | quote }}
+  {{- include "fastmock.memoryValidate" . }}
+  {{- with .Values.limits.maxInflightBodyBytes }}
+  FASTMOCK_MAX_INFLIGHT_BODY_BYTES: {{ . | int64 | quote }}
+  {{- end }}
+  {{- with .Values.limits.maxConnections }}
+  FASTMOCK_MAX_CONNECTIONS: {{ . | int64 | quote }}
+  {{- end }}
+  {{- with .Values.limits.maxConnectionsPerIp }}
+  FASTMOCK_MAX_CONNECTIONS_PER_IP: {{ . | int64 | quote }}
+  {{- end }}
+  {{- with .Values.limits.maxHeaderBytes }}
+  FASTMOCK_MAX_HEADER_BYTES: {{ . | int64 | quote }}
+  {{- end }}
+  {{- with .Values.limits.proxyCidrs }}
+  FASTMOCK_PROXY_CIDRS: {{ join "," . | quote }}
+  {{- end }}
+  {{- if eq (toString (dig "reflection" true (.Values.grpc | default dict))) "false" }}
+  FASTMOCK_GRPC_REFLECTION: "false"
+  {{- end }}
+  {{- if not (has .Values.journal.maxBytes (list nil "")) }}
+  FASTMOCK_JOURNAL_MAX_BYTES: {{ .Values.journal.maxBytes | int64 | quote }}
+  {{- end }}
   FASTMOCK_RECORDING_MAX_STUBS: {{ .Values.limits.recordingMaxStubs | int64 | quote }}
   FASTMOCK_HEADER_READ_TIMEOUT: {{ .Values.limits.headerReadTimeout | quote }}
   FASTMOCK_JOURNAL_QUEUE: {{ .Values.journal.queue | int64 | quote }}
@@ -120,6 +141,9 @@ data:
   {{- if hasKey $.Values.mail.limits $key }}
   FASTMOCK_MAIL_{{ $var }}: {{ index $.Values.mail.limits $key | int64 | quote }}
   {{- end }}
+  {{- end }}
+  {{- with .memoryBytes }}
+  FASTMOCK_MAIL_MEMORY_BYTES: {{ . | int64 | quote }}
   {{- end }}
   {{- range $key, $var := dict "maxAge" "MAX_AGE" "idleTimeout" "IDLE_TIMEOUT" "dataTimeout" "DATA_TIMEOUT" "sessionTimeout" "SESSION_TIMEOUT" "imapIdleTimeout" "IMAP_IDLE_TIMEOUT" }}
   {{- with index $.Values.mail.limits $key }}
@@ -239,7 +263,7 @@ data:
   {{- end }}
   {{- with $capture.limits }}
   {{- range $key, $var := dict "maxSources" "MAX_SOURCES" "maxMessages" "MAX_MESSAGES" "maxMessageBytes" "MAX_MESSAGE_BYTES" "maxBytes" "MAX_BYTES" "maxSpaceBytes" "MAX_SPACE_BYTES" }}
-  {{- if hasKey $.Values.messaging.capture.limits $key }}
+  {{- if not (has (index $.Values.messaging.capture.limits $key) (list nil "")) }}
   FASTMOCK_CAPTURE_{{ $var }}: {{ index $.Values.messaging.capture.limits $key | int64 | quote }}
   {{- end }}
   {{- end }}

@@ -5,6 +5,7 @@ use axum::body::Body;
 use axum::http::{HeaderMap, HeaderName, HeaderValue, StatusCode};
 use axum::response::{IntoResponse, Response};
 use bytes::Bytes;
+use fastmock_core::budget::Hold;
 use fastmock_core::outbound::blocked_outbound_header;
 use fastmock_core::{ProxyDef, RequestPattern, ResponseDef, Stub};
 use serde::{Deserialize, Serialize};
@@ -36,14 +37,20 @@ pub struct Upstream {
     pub permit: Option<BodyPermit>,
 }
 
-/// Budget permits of a buffered upstream body. The response keeps one copy in its extensions and
+/// The reservation of a buffered response body. The response keeps one copy in its extensions and
 /// one in its body, so the bytes stay charged until the body is written or dropped.
 #[derive(Clone)]
 pub struct BodyPermit {
-    _permit: std::sync::Arc<tokio::sync::OwnedSemaphorePermit>,
+    _hold: std::sync::Arc<Hold>,
 }
 
 impl BodyPermit {
+    pub fn new(hold: Hold) -> Self {
+        Self {
+            _hold: std::sync::Arc::new(hold),
+        }
+    }
+
     pub fn wrap(self, body: Body) -> Body {
         Body::new(Held {
             inner: body,
@@ -200,8 +207,7 @@ pub async fn forward(
     }
     let mut resp = resp;
     let mut buf = bytes::BytesMut::new();
-    let mut permit: Option<tokio::sync::OwnedSemaphorePermit> = None;
-    let mut charged = 0usize;
+    let mut hold = crate::conn::client(&app.budget).nothing();
     while let Some(chunk) = resp.chunk().await.map_err(|e| {
         format!(
             "reading upstream body failed: {}",
@@ -212,31 +218,20 @@ pub async fn forward(
             return Err("upstream body exceeds 16 MiB".into());
         }
         buf.extend_from_slice(&chunk);
-        let need = buf.len().div_ceil(1024);
-        if need > charged {
-            let more = app
-                .body_budget
-                .clone()
-                .try_acquire_many_owned((need - charged) as u32)
-                .map_err(|_| {
-                    metrics::counter!("fastmock_requests_rejected_total", "reason" => "busy")
-                        .increment(1);
-                    BUSY.to_string()
-                })?;
-            charged = need;
-            match permit.as_mut() {
-                Some(p) => p.merge(more),
-                None => permit = Some(more),
-            }
+        let need = buf.len().next_multiple_of(1024);
+        if need > hold.bytes() {
+            hold.grow(need).await.map_err(|_| {
+                metrics::counter!("fastmock_requests_rejected_total", "reason" => "busy")
+                    .increment(1);
+                BUSY.to_string()
+            })?;
         }
     }
     Ok(Upstream {
         status,
         headers: hdrs,
         body: buf.freeze(),
-        permit: permit.map(|p| BodyPermit {
-            _permit: std::sync::Arc::new(p),
-        }),
+        permit: (hold.bytes() > 0).then(|| BodyPermit::new(hold)),
     })
 }
 

@@ -245,6 +245,11 @@ fn parse_sources(text: &str, what: &str) -> anyhow::Result<Vec<CaptureSource>> {
 }
 
 pub fn capture_settings(get: Get) -> anyhow::Result<CaptureConfig> {
+    capture_settings_with(get, DEFAULT_MAX_BYTES)
+}
+
+/// The settings of message capture; `total` is the default of `FASTMOCK_CAPTURE_MAX_BYTES`.
+pub fn capture_settings_with(get: Get, total: u64) -> anyhow::Result<CaptureConfig> {
     let d = CaptureConfig::default();
     let enabled = flag(get, "CAPTURE_ENABLED", false)?;
     let mut sources = Vec::new();
@@ -269,7 +274,7 @@ pub fn capture_settings(get: Get) -> anyhow::Result<CaptureConfig> {
             );
         }
     }
-    let max_bytes: u64 = number(get, "CAPTURE_MAX_BYTES", d.max_bytes)?;
+    let max_bytes: u64 = number(get, "CAPTURE_MAX_BYTES", total)?;
     let cfg = CaptureConfig {
         enabled,
         max_sources: number(get, "CAPTURE_MAX_SOURCES", d.max_sources)?,

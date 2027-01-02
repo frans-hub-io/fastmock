@@ -146,7 +146,7 @@ are not journaled.
 | `fastmock_ws_connections` | gauge | none | Open WebSocket sessions on this replica. |
 | `fastmock_ws_sessions_total` | counter | `stub` (stub name or id) | Sessions started. |
 | `fastmock_ws_messages_total` | counter | `direction` = `in`, `out`; `result` = `received`, `sent`, `template_error` | Messages received and sent. |
-| `fastmock_ws_rejected_total` | counter | `reason` = `connections`, `handshake`, `upgrade`, `invalid` | Upgrade requests that did not become a session. |
+| `fastmock_ws_rejected_total` | counter | `reason` = `connections`, `handshake`, `upgrade`, `invalid`, `busy`, `body_too_large` | Upgrade requests that did not become a session. |
 
 Each session runs in a span `fastmock.websocket` (`url.path`, `fastmock.stub_id`, and at the end
 `fastmock.ws.sent` and `fastmock.ws.received`), a child of the request span of the handshake.
@@ -155,7 +155,10 @@ Each session runs in a span `fastmock.websocket` (`url.path`, `fastmock.stub_id`
 
 | Limit | Value |
 |---|---|
-| Open sessions per replica | 1024 (more get `503` with `retry-after: 1`) |
+| Open sessions per replica / per client address | 1024 / 512 (more get `503` with `retry-after: 1`) |
+| Body of the upgrade request | 64 KiB (larger ones get `413`) |
+| Memory | sessions and their messages count against `FASTMOCK_MAX_INFLIGHT_BODY_BYTES`; without room for 10 seconds the session closes with `1013` |
+| Client that does not read | the session ends after 60 s |
 | Frame and message size, both directions | 1 MiB (larger incoming messages close the connection) |
 | Session duration | `closeAfterMs`, default 1 hour, at most 24 hours |
 | Messages sent per session | `maxMessages`, default 10,000, at most 100,000 |
@@ -170,4 +173,5 @@ Each session runs in a span `fastmock.websocket` (`url.path`, `fastmock.stub_id`
 | `101` | The session started. |
 | `400` / `426` | The upgrade request is malformed (for example a missing `Sec-WebSocket-Key` or version), as answered by the WebSocket handshake. |
 | `500` | The stored `websocket` definition is invalid (out of range values, broken templates or matchers); fix the stub. |
-| `503` | 1024 sessions are already open on this replica. |
+| `413` | The body of the upgrade request is larger than 64 KiB. |
+| `503` | 1024 sessions are already open on this replica, 512 from this address, or the server is busy. |

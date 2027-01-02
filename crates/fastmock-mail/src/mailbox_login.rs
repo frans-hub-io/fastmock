@@ -209,18 +209,23 @@ impl MailboxLogin {
     }
 
     /// Checks a login from `peer`; `None` for every kind of failure (unknown user, wrong password,
-    /// blocked client or user, store error), so callers cannot tell them apart. Blocked clients and
-    /// users are refused without checking the password; failures and successes are counted by
+    /// blocked client or user, store error), so callers cannot tell them apart. While blocked, only
+    /// managed tokens are checked; failures and successes are counted by
     /// [`MailService::auth`].
     pub async fn check(&self, peer: IpAddr, user: &str, password: &str) -> Option<LoginOk> {
         let guard = &self.service.auth;
         let key = self.throttle_key(user);
+        // A managed token cannot be guessed, so a block does not apply to it.
+        if let Some(ok) = self.by_token(user, password).await {
+            guard.succeeded(peer, &key).await;
+            return Some(ok);
+        }
         if guard.blocked(peer, &key).await {
             return None;
         }
-        let ok = self.verify(user, password).await;
+        let ok = self.by_password(user, password).await;
         match &ok {
-            Some(_) => guard.succeeded(&key).await,
+            Some(_) => guard.succeeded(peer, &key).await,
             None => guard.failed(peer, &key).await,
         }
         ok
@@ -237,21 +242,29 @@ impl MailboxLogin {
         }
     }
 
-    async fn verify(&self, user: &str, password: &str) -> Option<LoginOk> {
+    async fn by_token(&self, user: &str, password: &str) -> Option<LoginOk> {
         if password.is_empty() || password.len() > MAX_PASSWORD_BYTES {
             return None;
         }
         let (area, address) = self.resolve(user)?;
-        if let Some(t) = &self.tokens
-            && let Some(access) = t.access(area.as_deref(), password).await
-        {
-            return Some(LoginOk {
-                area,
-                address,
-                by_token: true,
-                access,
-            });
+        let access = self
+            .tokens
+            .as_ref()?
+            .access(area.as_deref(), password)
+            .await?;
+        Some(LoginOk {
+            area,
+            address,
+            by_token: true,
+            access,
+        })
+    }
+
+    async fn by_password(&self, user: &str, password: &str) -> Option<LoginOk> {
+        if password.is_empty() || password.len() > MAX_PASSWORD_BYTES {
+            return None;
         }
+        let (area, address) = self.resolve(user)?;
         let stored = match self
             .service
             .store
@@ -404,11 +417,10 @@ mod tests {
                     .is_none()
             );
         }
-        let other = IpAddr::V4(std::net::Ipv4Addr::new(203, 0, 113, 9));
         assert!(
             l.service
                 .auth
-                .blocked(other, &l.throttle_key("carol@other.example"))
+                .blocked(PEER, &l.throttle_key("carol@other.example"))
                 .await
         );
     }
@@ -471,7 +483,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn repeated_failures_block_the_client_and_the_mailbox() {
+    async fn repeated_failures_block_the_mailbox_for_the_client() {
         let l = login(true);
         l.service
             .store
@@ -497,16 +509,25 @@ mod tests {
         );
         let other: IpAddr = "198.51.100.9".parse().unwrap();
         assert!(
+            l.check(PEER, "p@billing.example.test", "tok-billing")
+                .await
+                .is_some(),
+            "a managed token still works"
+        );
+        for _ in 0..5 {
+            l.check(PEER, "p@billing.example.test", "wrong").await;
+        }
+        assert!(
             l.check(other, "p@billing.example.test", "secret")
                 .await
-                .is_none(),
-            "the mailbox is blocked for every client"
+                .is_some(),
+            "other clients are not blocked"
         );
         assert!(
             l.check(other, "q@billing.example.test", "tok-billing")
                 .await
                 .is_some(),
-            "other clients and mailboxes are not"
+            "nor other mailboxes"
         );
     }
 

@@ -353,13 +353,19 @@ Templates are Handlebars with a fixed set of helpers:
 | Limit | Default | Setting |
 |---|---|---|
 | request body | 10 MiB | `FASTMOCK_MAX_BODY_BYTES` |
-| bodies in flight | 256 MiB (128 MiB in the chart) | `FASTMOCK_MAX_INFLIGHT_BODY_BYTES` |
+| data of open requests, calls and sessions | a quarter of the memory limit, half of it per client address | `FASTMOCK_MAX_INFLIGHT_BODY_BYTES` |
+| connections of the data port / per client address | by the memory limit, 8,192 / 4,096 with 512 MiB | `FASTMOCK_MAX_CONNECTIONS`, `FASTMOCK_MAX_CONNECTIONS_PER_IP` |
+| connections of the admin port / per client address | 1,024 / 256 | `FASTMOCK_ADMIN_MAX_CONNECTIONS`, `FASTMOCK_ADMIN_MAX_CONNECTIONS_PER_IP` |
+| request headers | 64 KiB | `FASTMOCK_MAX_HEADER_BYTES` |
 | time to send headers | 30 s | `FASTMOCK_HEADER_READ_TIMEOUT` |
 | HTTP/2 streams per connection | 200 | `FASTMOCK_HTTP2_MAX_CONCURRENT_STREAMS` |
 | gRPC request messages / bytes per call | 10,000 / 64 MiB (each message at most the request body limit, also after gzip) | `FASTMOCK_GRPC_MAX_STREAM_MESSAGES`, `FASTMOCK_GRPC_MAX_STREAM_BYTES` |
 | gRPC idle time / call duration | 60 s / 1 hour | `FASTMOCK_GRPC_STREAM_IDLE_TIMEOUT`, `FASTMOCK_GRPC_MAX_STREAM_DURATION` |
 | response and chaos delay | 15 min | `FASTMOCK_MAX_DELAY` |
-| journal write queue | 2,048 entries | `FASTMOCK_JOURNAL_QUEUE` |
+| journal write queue | 2,048 entries, 1/32 of the memory limit | `FASTMOCK_JOURNAL_QUEUE`, `FASTMOCK_JOURNAL_QUEUE_BYTES` |
+| journal size | an eighth of the memory limit in memory mode, 4 GiB per space with PostgreSQL | `FASTMOCK_JOURNAL_MAX_BYTES` |
+| callbacks kept in memory mode | 100,000 and 48 MiB | fixed |
+| scenario states kept in memory mode | 16 MiB, those that expire first go first | fixed |
 | matchers per stub | 64 | fixed |
 | JSON nodes parsed per request | 200,000 | fixed |
 | form parameters / multipart parts / cookies | 10,000 / 64 / 256 | fixed |
@@ -372,7 +378,8 @@ Templates are Handlebars with a fixed set of helpers:
 | mail session / idle time | 10 min / 30 s | `FASTMOCK_MAIL_SESSION_TIMEOUT`, `FASTMOCK_MAIL_IDLE_TIMEOUT` |
 
 Importers (OpenAPI, AsyncAPI, WireMock, MockServer, Postman, HAR, WSDL, GraphQL schemas, Microcks artifacts) have
-their own size, count and depth limits, listed on their pages. Panics in request handlers are caught and turned
+their own size, count and depth limits, listed on their pages; a YAML document may expand (with its aliases) to
+1,000,000 values and 32 MiB of text, in the operator to 200,000 values and 4 MiB. Panics in request handlers are caught and turned
 into `500 {"error":"internal error"}` (`fastmock_panics_total`); errors returned to clients never contain stack
 traces, file paths or SQL.
 
@@ -472,7 +479,8 @@ FastMock sends no telemetry anywhere unless you configure an OTLP endpoint.
 
 ## Supply chain
 
-- Builds are reproducible from `Cargo.lock` (`cargo build --locked`) and pinned base images.
+- Builds are reproducible from `Cargo.lock` (`cargo build --locked`) and base images pinned by digest.
+- A release is built only from a commit on `main`, and a published version is never replaced by another commit.
 - Dependencies are checked against the RustSec advisory database (`cargo audit`) and kept current.
 - In your pipeline, build the image from source, scan it, generate an SBOM, sign it (for example with cosign),
   push it to your registry, and allow only that registry: in Kubernetes with an admission policy, and for the

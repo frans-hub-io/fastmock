@@ -5,6 +5,7 @@ use std::sync::{Arc, Weak};
 use std::time::Duration;
 
 use anyhow::Context;
+use fastmock_core::budget::Budget;
 use fastmock_core::mail::{LocalMailEvents, LoginFailures, MailEvents, MailStore, MemoryMailStore};
 use fastmock_mail::MailService;
 use fastmock_store::{PgMailStore, PgStore, ValkeyMailEvents, valkey_client};
@@ -36,7 +37,9 @@ pub async fn backends(cfg: &Config, pg: Option<&PgStore>) -> anyhow::Result<Mail
     let limits = cfg.mail.as_ref().map(|m| m.retention).unwrap_or_default();
     Ok(match &cfg.storage {
         StorageKind::Memory => MailBackends {
-            store: Arc::new(MemoryMailStore::with_limits(limits)),
+            store: Arc::new(
+                MemoryMailStore::with_limits(limits).with_max_total(cfg.limits.mail_memory_bytes),
+            ),
             events: Arc::new(LocalMailEvents::new(EVENT_BUFFER)),
             login_failures: None,
         },
@@ -118,6 +121,7 @@ pub async fn build(
     cfg: &Config,
     access: &AccessConfig,
     pg: Option<&PgStore>,
+    budget: &Budget,
 ) -> anyhow::Result<Option<Arc<MailService>>> {
     let Some(mail) = &cfg.mail else {
         return Ok(None);
@@ -129,7 +133,12 @@ pub async fn build(
         b.events,
         access.mail_domains(),
         access.spaces().map(|s| s.name.clone()).collect(),
-    );
+    )
+    .with_budget(budget.clone());
+    if !cfg.limits.proxy_cidrs.is_empty() {
+        let limits = cfg.limits.clone();
+        svc = svc.with_shared_addresses(Arc::new(move |ip| !limits.per_address(ip)));
+    }
     if let Some(f) = b.login_failures {
         svc = svc.with_login_failures(f);
     }

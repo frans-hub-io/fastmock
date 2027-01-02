@@ -1,10 +1,11 @@
 //! One SMTP session: the tokio state machine over any byte stream, with STARTTLS, AUTH, DATA/BDAT,
 //! limits, timeouts, chaos and the capture through [`crate::MailService::accept`].
 
-use std::net::SocketAddr;
+use std::net::{IpAddr, SocketAddr};
 use std::time::Duration;
 
 use chrono::Utc;
+use fastmock_core::budget::Hold;
 use fastmock_core::mail::{Envelope, MailSource, TranscriptDirection, TranscriptLine};
 use sha2::{Digest, Sha256};
 use subtle::ConstantTimeEq;
@@ -18,7 +19,7 @@ use super::{SmtpServer, WriteScope};
 use crate::chaos::{ChaosEffect, ChaosEvent, ChaosStage};
 use crate::config::MailConfig;
 use crate::mailbox_login::verify_password;
-use crate::service::{AcceptError, Incoming};
+use crate::service::{AcceptError, Incoming, MESSAGE_COPIES};
 use std::sync::Arc;
 
 /// Most commands in one session.
@@ -192,8 +193,8 @@ pub(crate) struct Session<'a> {
     bad_commands: u32,
     commands: u32,
     pub(crate) messages: u32,
-    /// The share of the server's data budget that the message being received holds.
-    data_permit: Option<tokio::sync::OwnedSemaphorePermit>,
+    /// What the message being received holds of the budget.
+    held: Hold,
 }
 
 fn is_ascii(s: &str) -> bool {
@@ -245,7 +246,7 @@ impl<'a> Session<'a> {
             transcript: Transcript::default(),
             bad_commands: 0,
             commands: 0,
-            data_permit: None,
+            held: srv.service.client(peer.ip()).nothing(),
             messages: 0,
         }
     }
@@ -754,7 +755,7 @@ impl<'a> Session<'a> {
             if !self.rbuf.is_empty() {
                 let (n, done) = dec.feed(&self.rbuf, &mut body);
                 self.rbuf.drain(..n);
-                if !no_room && body.len() <= max && !self.charge(body.len()) {
+                if !no_room && body.len() <= max && !self.charge(body.len()).await {
                     no_room = true;
                 }
                 if body.len() > max || no_room {
@@ -771,14 +772,14 @@ impl<'a> Session<'a> {
         let size = dropped + body.len();
         self.client_line(&format!("(message: {size} bytes)"));
         if no_room {
-            self.data_permit = None;
+            self.release();
             rejected("busy");
             self.txn = None;
             self.reply(452, "4.3.1", "Insufficient system storage, try again later");
             return Ok(true);
         }
         if dropped > 0 {
-            self.data_permit = None;
+            self.release();
             rejected("size");
             self.txn = None;
             self.reply(
@@ -789,32 +790,20 @@ impl<'a> Session<'a> {
             return Ok(true);
         }
         let done = self.finish(body).await;
-        self.data_permit = None;
+        self.release();
         done?;
         Ok(true)
     }
 
-    /// Makes the message being received hold budget for `len` bytes; `false` when the server-wide
-    /// budget is used up.
-    fn charge(&mut self, len: usize) -> bool {
-        let need = len.div_ceil(1024).max(1);
-        let have = self.data_permit.as_ref().map_or(0, |p| p.num_permits());
-        if need <= have {
-            return true;
-        }
-        let Ok(more) = self
-            .srv
-            .data_budget
-            .clone()
-            .try_acquire_many_owned((need - have).min(u32::MAX as usize) as u32)
-        else {
-            return false;
-        };
-        match self.data_permit.as_mut() {
-            Some(p) => p.merge(more),
-            None => self.data_permit = Some(more),
-        }
-        true
+    /// Makes the message being received hold budget for `len` bytes, waiting a little for room;
+    /// `false` when there is none.
+    async fn charge(&mut self, len: usize) -> bool {
+        let need = len.next_multiple_of(1024);
+        need <= self.held.bytes() || self.held.grow(need).await.is_ok()
+    }
+
+    fn release(&mut self) {
+        let _ = self.held.try_set(0);
     }
 
     async fn bdat(&mut self, size: usize, last: bool) -> Step<bool> {
@@ -841,7 +830,7 @@ impl<'a> Session<'a> {
             .unwrap_or_default();
         let mut keep = refusal.is_none() && chunks.len().saturating_add(size) <= max;
         let mut no_room = false;
-        if keep && !self.charge(chunks.len() + size) {
+        if keep && !self.charge(chunks.len() + size).await {
             keep = false;
             no_room = true;
         }
@@ -863,14 +852,14 @@ impl<'a> Session<'a> {
             return Ok(false);
         }
         if no_room {
-            self.data_permit = None;
+            self.release();
             rejected("busy");
             self.txn = None;
             self.reply(452, "4.3.1", "Insufficient system storage, try again later");
             return Ok(true);
         }
         if !keep {
-            self.data_permit = None;
+            self.release();
             rejected("size");
             self.txn = None;
             self.reply(
@@ -889,15 +878,23 @@ impl<'a> Session<'a> {
         }
         self.client_line(&format!("(message: {} bytes)", chunks.len()));
         let done = self.finish(chunks).await;
-        self.data_permit = None;
+        self.release();
         done?;
         Ok(true)
     }
 
-    async fn finish(&mut self, raw: Vec<u8>) -> Step {
+    async fn finish(&mut self, mut raw: Vec<u8>) -> Step {
+        raw.shrink_to_fit();
         let Some(txn) = self.txn.take() else {
             return Ok(());
         };
+        let need = raw.len().saturating_mul(MESSAGE_COPIES);
+        if !self.charge(need.min(self.held.client().most())).await {
+            rejected("busy");
+            self.transcript.truncate(txn.transcript_start);
+            self.reply(452, "4.3.1", "Insufficient system storage, try again later");
+            return Ok(());
+        }
         let user = self.auth_user.clone();
         let svc = self.srv.service.clone();
         let areas: Vec<Option<String>> = svc
@@ -1008,12 +1005,26 @@ impl<'a> Session<'a> {
 
     /// Checks AUTH credentials: `None` when refused, else the token's write scope (`None` inside for a
     /// configured user or when AUTH is not required).
-    async fn verify(srv: &SmtpServer, c: &Credentials) -> Option<Option<Arc<dyn WriteScope>>> {
+    async fn verify(
+        srv: &SmtpServer,
+        ip: IpAddr,
+        c: &Credentials,
+    ) -> Option<Option<Arc<dyn WriteScope>>> {
         let cfg = &*srv.service.config;
         if !cfg.smtp_require_auth {
             return Some(None);
         }
         let pass = c.password.as_ref()?;
+        // A managed token cannot be guessed, so a block does not apply to it.
+        if let Some(t) = &srv.tokens
+            && let Some(scope) = t.allows(&c.user, pass).await
+        {
+            return Some(Some(scope));
+        }
+        let guard = &srv.service.auth;
+        if guard.blocked(ip, &c.user).await {
+            return None;
+        }
         if let Some(u) = cfg.smtp_users.iter().find(|u| u.name == c.user) {
             let ok = if u.is_pbkdf2() {
                 let (stored, pw) = (u.hash.clone(), pass.clone());
@@ -1030,10 +1041,8 @@ impl<'a> Session<'a> {
                 return Some(None);
             }
         }
-        match &srv.tokens {
-            Some(t) => t.allows(&c.user, pass).await.map(Some),
-            None => None,
-        }
+        guard.failed(ip, &c.user).await;
+        None
     }
 
     async fn auth(&mut self, mechanism: Mechanism, initial: Option<String>) -> Step<bool> {
@@ -1075,19 +1084,16 @@ impl<'a> Session<'a> {
             }
             Err(SaslError::Malformed) => None,
         };
-        let guard = self.srv.service.auth.clone();
         let ip = self.peer.ip();
-        let throttled = self.cfg.smtp_require_auth;
         let verified = match &creds {
-            Some(c) if throttled && guard.blocked(ip, &c.user).await => None,
-            Some(c) => Self::verify(self.srv, c).await,
+            Some(c) => Self::verify(self.srv, ip, c).await,
             None => None,
         };
-        if throttled && let Some(c) = &creds {
-            match verified {
-                Some(_) => guard.succeeded(&c.user).await,
-                None => guard.failed(ip, &c.user).await,
-            }
+        if self.cfg.smtp_require_auth
+            && verified.is_some()
+            && let Some(c) = &creds
+        {
+            self.srv.service.auth.succeeded(ip, &c.user).await;
         }
         let Some((creds, scope)) = creds.zip(verified) else {
             self.auth_failures += 1;

@@ -116,8 +116,26 @@ impl StubStore for MemoryStubs {
 
 #[derive(Default)]
 struct JournalRing {
-    entries: std::collections::VecDeque<JournalEntry>,
+    entries: std::collections::VecDeque<Box<JournalEntry>>,
     by_trace: std::collections::HashMap<String, std::collections::VecDeque<i64>>,
+    by_space: std::collections::HashMap<Option<String>, SpaceEntries>,
+    bytes: usize,
+}
+
+/// The entries of one space, oldest first.
+#[derive(Default)]
+struct SpaceEntries {
+    ids: std::collections::VecDeque<i64>,
+    bytes: usize,
+}
+
+/// Removes `id` from a list it is most likely the first of.
+fn forget(ids: &mut std::collections::VecDeque<i64>, id: i64) {
+    if ids.front() == Some(&id) {
+        ids.pop_front();
+    } else {
+        ids.retain(|i| *i != id);
+    }
 }
 
 impl JournalRing {
@@ -125,25 +143,62 @@ impl JournalRing {
         if let Some(t) = &e.trace_id {
             self.by_trace.entry(t.clone()).or_default().push_back(e.id);
         }
+        let n = e.weight();
+        self.bytes += n;
+        if !self.by_space.contains_key(&e.space) {
+            self.by_space.insert(e.space.clone(), Default::default());
+        }
+        if let Some(s) = self.by_space.get_mut(&e.space) {
+            s.ids.push_back(e.id);
+            s.bytes += n;
+        }
     }
 
-    fn unindex_oldest(&mut self, e: &JournalEntry) {
+    /// Removes the oldest entry of the space that holds the most.
+    fn evict(&mut self) {
+        let Some(id) = self
+            .by_space
+            .values()
+            .max_by_key(|s| s.bytes)
+            .and_then(|s| s.ids.front().copied())
+        else {
+            return;
+        };
+        let old = if self.entries.front().is_some_and(|e| e.id == id) {
+            self.entries.pop_front()
+        } else {
+            let i = self.entries.partition_point(|e| e.id < id);
+            self.entries.remove(i)
+        };
+        if let Some(old) = old {
+            self.unindex(&old);
+        }
+    }
+
+    fn unindex(&mut self, e: &JournalEntry) {
         if let Some(t) = &e.trace_id
             && let Some(ids) = self.by_trace.get_mut(t)
         {
-            if ids.front() == Some(&e.id) {
-                ids.pop_front();
-            } else {
-                ids.retain(|i| *i != e.id);
-            }
+            forget(ids, e.id);
             if ids.is_empty() {
                 self.by_trace.remove(t);
+            }
+        }
+        let n = e.weight();
+        self.bytes -= n;
+        if let Some(s) = self.by_space.get_mut(&e.space) {
+            forget(&mut s.ids, e.id);
+            s.bytes -= n;
+            if s.ids.is_empty() {
+                self.by_space.remove(&e.space);
             }
         }
     }
 
     fn reindex(&mut self) {
         self.by_trace.clear();
+        self.by_space.clear();
+        self.bytes = 0;
         let entries = std::mem::take(&mut self.entries);
         for e in &entries {
             self.index(e);
@@ -153,7 +208,7 @@ impl JournalRing {
 
     fn at(&self, id: i64) -> Option<&JournalEntry> {
         let i = self.entries.partition_point(|e| e.id < id);
-        self.entries.get(i).filter(|e| e.id == id)
+        self.entries.get(i).filter(|e| e.id == id).map(|e| &**e)
     }
 
     /// Entries accepted by the filter, newest first. A trace filter reads only the entries of that
@@ -172,7 +227,13 @@ impl JournalRing {
                         .filter(|e| filter.accepts(e)),
                 )
             }
-            None => Box::new(self.entries.iter().rev().filter(|e| filter.accepts(e))),
+            None => Box::new(
+                self.entries
+                    .iter()
+                    .rev()
+                    .map(|e| &**e)
+                    .filter(|e| filter.accepts(e)),
+            ),
         }
     }
 }
@@ -181,11 +242,23 @@ pub struct MemoryJournal {
     ring: Mutex<JournalRing>,
     next: AtomicI64,
     capacity: usize,
+    max_bytes: usize,
 }
 
+/// Default of [`MemoryJournal::with_max_bytes`].
+const JOURNAL_BYTES: usize = 128 * 1024 * 1024;
+
 impl MemoryJournal {
+    /// Keeps at most `bytes` of entries. When the journal is full, the oldest entry of the space that
+    /// holds the most makes room.
+    pub fn with_max_bytes(mut self, bytes: usize) -> Self {
+        self.max_bytes = bytes;
+        self
+    }
+
     pub fn new(capacity: usize) -> Self {
         Self {
+            max_bytes: JOURNAL_BYTES,
             ring: Mutex::new(JournalRing::default()),
             next: AtomicI64::new(1),
             capacity: capacity.max(1),
@@ -201,11 +274,11 @@ impl JournalStore for MemoryJournal {
         let mut e = entry.clone();
         e.id = id;
         ring.index(&e);
-        ring.entries.push_back(e);
-        while ring.entries.len() > self.capacity {
-            if let Some(old) = ring.entries.pop_front() {
-                ring.unindex_oldest(&old);
-            }
+        ring.entries.push_back(Box::new(e));
+        while ring.entries.len() > self.capacity
+            || (ring.bytes > self.max_bytes && ring.entries.len() > 1)
+        {
+            ring.evict();
         }
         Ok(id)
     }
@@ -287,28 +360,58 @@ impl JournalStore for MemoryJournal {
 
 #[derive(Default)]
 pub struct MemoryOutbox {
-    jobs: Mutex<Vec<(CallbackJob, Option<DateTime<Utc>>)>>,
+    jobs: Mutex<OutboxJobs>,
 }
 
 impl MemoryOutbox {
     /// Jobs kept at most; finished ones are dropped first when it is reached, then new jobs are refused.
     pub const MAX_JOBS: usize = 100_000;
+
+    /// Bytes the kept jobs may hold, with the same rule.
+    pub const MAX_BYTES: usize = 48 * 1024 * 1024;
+}
+
+#[derive(Default)]
+struct OutboxJobs {
+    jobs: Vec<(CallbackJob, Option<DateTime<Utc>>)>,
+    bytes: usize,
+}
+
+fn job_bytes(j: &CallbackJob) -> usize {
+    let headers: usize = j.headers.iter().map(|(k, v)| k.len() + v.len() + 64).sum();
+    400 + j.url.len() + j.body.len() + headers
+}
+
+impl OutboxJobs {
+    fn full(&self, bytes: usize) -> bool {
+        self.jobs.len() >= MemoryOutbox::MAX_JOBS || self.bytes + bytes > MemoryOutbox::MAX_BYTES
+    }
+
+    /// Keeps the jobs `keep` accepts and returns how many went.
+    fn retain(&mut self, keep: impl Fn(&CallbackJob) -> bool) -> u64 {
+        let before = self.jobs.len();
+        self.jobs.retain(|(j, _)| keep(j));
+        self.bytes = self.jobs.iter().map(|(j, _)| job_bytes(j)).sum();
+        (before - self.jobs.len()) as u64
+    }
 }
 
 #[async_trait]
 impl OutboxStore for MemoryOutbox {
     async fn enqueue(&self, job: &CallbackJob) -> StoreResult<()> {
-        let mut jobs = self.jobs.lock().await;
-        if jobs.len() >= Self::MAX_JOBS {
-            jobs.retain(|(j, _)| j.status == CallbackStatus::Pending);
+        let mut all = self.jobs.lock().await;
+        let bytes = job_bytes(job);
+        if all.full(bytes) {
+            all.retain(|j| j.status == CallbackStatus::Pending);
         }
-        if jobs.len() >= Self::MAX_JOBS {
+        if all.full(bytes) {
             anyhow::bail!(
                 "the callback outbox holds {} pending jobs; try again later",
-                Self::MAX_JOBS
+                all.jobs.len()
             );
         }
-        jobs.push((job.clone(), None));
+        all.bytes += bytes;
+        all.jobs.push((job.clone(), None));
         Ok(())
     }
 
@@ -318,7 +421,8 @@ impl OutboxStore for MemoryOutbox {
         limit: i64,
         lease: Duration,
     ) -> StoreResult<Vec<CallbackJob>> {
-        let mut jobs = self.jobs.lock().await;
+        let mut all = self.jobs.lock().await;
+        let jobs = &mut all.jobs;
         let lease_until = now + chrono::Duration::from_std(lease).unwrap_or_default();
         for (j, l) in jobs.iter_mut() {
             if j.status == CallbackStatus::Pending
@@ -353,7 +457,8 @@ impl OutboxStore for MemoryOutbox {
     }
 
     async fn mark_sent(&self, id: Uuid, attempt: u32, status: u16) -> StoreResult<bool> {
-        let mut jobs = self.jobs.lock().await;
+        let mut all = self.jobs.lock().await;
+        let jobs = &mut all.jobs;
         if let Some((j, l)) = jobs.iter_mut().find(|(j, _)| {
             j.id == id && j.status == CallbackStatus::Pending && j.attempts == attempt
         }) {
@@ -375,7 +480,8 @@ impl OutboxStore for MemoryOutbox {
         status: Option<u16>,
         retry_at: Option<DateTime<Utc>>,
     ) -> StoreResult<bool> {
-        let mut jobs = self.jobs.lock().await;
+        let mut all = self.jobs.lock().await;
+        let jobs = &mut all.jobs;
         if let Some((j, l)) = jobs.iter_mut().find(|(j, _)| {
             j.id == id && j.status == CallbackStatus::Pending && j.attempts == attempt
         }) {
@@ -392,7 +498,8 @@ impl OutboxStore for MemoryOutbox {
     }
 
     async fn list(&self, filter: &CallbackFilter) -> StoreResult<Vec<CallbackJob>> {
-        let jobs = self.jobs.lock().await;
+        let all = self.jobs.lock().await;
+        let jobs = &all.jobs;
         let limit = filter.limit.unwrap_or(100).clamp(1, 10_000) as usize;
         Ok(jobs
             .iter()
@@ -409,23 +516,20 @@ impl OutboxStore for MemoryOutbox {
             .jobs
             .lock()
             .await
+            .jobs
             .iter()
             .filter(|(j, _)| j.status == CallbackStatus::Pending)
             .count() as i64)
     }
 
     async fn clear(&self, spaces: &SpaceFilter) -> StoreResult<u64> {
-        let mut jobs = self.jobs.lock().await;
-        let before = jobs.len();
-        jobs.retain(|(j, _)| !spaces.matches(j.space.as_deref()));
-        Ok((before - jobs.len()) as u64)
+        let mut all = self.jobs.lock().await;
+        Ok(all.retain(|j| !spaces.matches(j.space.as_deref())))
     }
 
     async fn purge_finished_older_than(&self, at: DateTime<Utc>) -> StoreResult<u64> {
-        let mut jobs = self.jobs.lock().await;
-        let before = jobs.len();
-        jobs.retain(|(j, _)| j.status == CallbackStatus::Pending || j.created_at >= at);
-        Ok((before - jobs.len()) as u64)
+        let mut all = self.jobs.lock().await;
+        Ok(all.retain(|j| j.status == CallbackStatus::Pending || j.created_at >= at))
     }
 }
 
@@ -439,6 +543,12 @@ pub struct MemoryHot {
 /// Expired entries are dropped every this many writes, so keys with a TTL do not pile up.
 const SWEEP_EVERY: u64 = 1024;
 
+/// Keys made from values of requests, and the bytes they may hold; the sweep drops those that expire first.
+const BOUNDED_KEYS: [(&str, usize); 2] = [
+    (crate::engine::SCENARIO_PREFIX, 16 * 1024 * 1024),
+    ("mail:idem:", 4 * 1024 * 1024),
+];
+
 impl MemoryHot {
     fn live(entry: &(String, Option<Instant>)) -> bool {
         entry.1.is_none_or(|t| t > Instant::now())
@@ -448,6 +558,38 @@ impl MemoryHot {
         self.writes
             .fetch_add(1, std::sync::atomic::Ordering::Relaxed)
             .is_multiple_of(SWEEP_EVERY)
+    }
+
+    fn sweep(&self, data: &mut HashMap<String, (String, Option<Instant>)>) {
+        if !self.sweep_due() {
+            return;
+        }
+        data.retain(|_, e| Self::live(e));
+        for (prefix, max) in BOUNDED_KEYS {
+            let size = |k: &str, v: &str| k.len() + v.len() + 128;
+            let held: usize = data
+                .iter()
+                .filter(|(k, _)| k.starts_with(prefix))
+                .map(|(k, e)| size(k, &e.0))
+                .sum();
+            if held <= max {
+                continue;
+            }
+            let mut keys: Vec<(bool, Option<Instant>, String, usize)> = data
+                .iter()
+                .filter(|(k, _)| k.starts_with(prefix))
+                .map(|(k, e)| (e.1.is_none(), e.1, k.clone(), size(k, &e.0)))
+                .collect();
+            keys.sort();
+            let mut over = held - max;
+            for (_, _, k, n) in keys {
+                data.remove(&k);
+                over = over.saturating_sub(n);
+                if over == 0 {
+                    break;
+                }
+            }
+        }
     }
 }
 
@@ -460,9 +602,7 @@ impl HotStore for MemoryHot {
 
     async fn set(&self, key: &str, value: &str, ttl: Option<Duration>) -> StoreResult<()> {
         let mut data = self.data.lock().await;
-        if self.sweep_due() {
-            data.retain(|_, e| Self::live(e));
-        }
+        self.sweep(&mut data);
         data.insert(
             key.to_string(),
             (value.to_string(), ttl.map(|t| Instant::now() + t)),
@@ -485,6 +625,7 @@ impl HotStore for MemoryHot {
 
     async fn incr_by(&self, key: &str, delta: i64, ttl: Option<Duration>) -> StoreResult<i64> {
         let mut data = self.data.lock().await;
+        self.sweep(&mut data);
         let current = data
             .get(key)
             .filter(|e| Self::live(e))
@@ -506,6 +647,7 @@ impl HotStore for MemoryHot {
         ttl: Option<Duration>,
     ) -> StoreResult<bool> {
         let mut data = self.data.lock().await;
+        self.sweep(&mut data);
         let current = data
             .get(key)
             .filter(|e| Self::live(e))
@@ -885,6 +1027,40 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn the_memory_journal_is_bounded_in_bytes_and_shared_by_the_spaces() {
+        let j = MemoryJournal::new(1000).with_max_bytes(64 * 1024);
+        let entry = |space: &str, size: usize| JournalEntry {
+            space: Some(space.into()),
+            body: "x".repeat(size),
+            ..traced(None)
+        };
+        let count = |space: &str| JournalFilter {
+            spaces: crate::model::SpaceFilter::area(Some(space)),
+            ..Default::default()
+        };
+        for _ in 0..5 {
+            j.append(&entry("quiet", 100)).await.unwrap();
+        }
+        for _ in 0..500 {
+            j.append(&entry("busy", 2000)).await.unwrap();
+        }
+        let ring = j.ring.lock().await;
+        assert!(ring.bytes <= 64 * 1024 && ring.bytes > 48 * 1024);
+        assert_eq!(
+            ring.bytes,
+            ring.entries.iter().map(|e| e.weight()).sum::<usize>()
+        );
+        drop(ring);
+        assert_eq!(j.count(&count("quiet")).await.unwrap(), 5);
+        assert!(j.count(&count("busy")).await.unwrap() > 10);
+        j.clear(&crate::model::SpaceFilter::area(Some("busy")))
+            .await
+            .unwrap();
+        let ring = j.ring.lock().await;
+        assert_eq!((ring.entries.len(), ring.by_space.len()), (5, 1));
+    }
+
+    #[tokio::test]
     async fn the_memory_outbox_is_bounded() {
         let o = MemoryOutbox::default();
         let job = CallbackJob::new(
@@ -897,14 +1073,15 @@ mod tests {
             1,
         );
         {
-            let mut jobs = o.jobs.lock().await;
-            jobs.resize(MemoryOutbox::MAX_JOBS - 1, (job.clone(), None));
+            let mut all = o.jobs.lock().await;
+            all.jobs
+                .resize(MemoryOutbox::MAX_JOBS - 1, (job.clone(), None));
         }
         o.enqueue(&job).await.unwrap();
         assert!(o.enqueue(&job).await.is_err());
-        o.jobs.lock().await[0].0.status = CallbackStatus::Sent;
+        o.jobs.lock().await.jobs[0].0.status = CallbackStatus::Sent;
         o.enqueue(&job).await.unwrap();
-        assert_eq!(o.jobs.lock().await.len(), MemoryOutbox::MAX_JOBS);
+        assert_eq!(o.jobs.lock().await.jobs.len(), MemoryOutbox::MAX_JOBS);
     }
 
     #[tokio::test]
@@ -925,5 +1102,50 @@ mod tests {
         let n = hot.data.lock().await.len() as u64;
         assert!(n <= SWEEP_EVERY + 1, "{n} entries");
         assert_eq!(hot.get("keep").await.unwrap().as_deref(), Some("v"));
+    }
+
+    #[tokio::test]
+    async fn the_outbox_is_bounded_in_bytes() {
+        let outbox = MemoryOutbox::default();
+        let job = |n: usize| -> CallbackJob {
+            serde_json::from_value(serde_json::json!({
+                "id": Uuid::new_v4(), "source": "stubs", "url": "https://app.example.com/", "method": "POST",
+                "headers": {}, "body": "x".repeat(n), "dueAt": Utc::now(), "attempts": 0,
+                "maxAttempts": 3, "status": "pending", "createdAt": Utc::now()
+            }))
+            .unwrap()
+        };
+        let big = MemoryOutbox::MAX_BYTES / 2 - 4096;
+        outbox.enqueue(&job(big)).await.unwrap();
+        outbox.enqueue(&job(big)).await.unwrap();
+        assert!(outbox.enqueue(&job(big)).await.is_err());
+        outbox.enqueue(&job(10)).await.unwrap();
+        assert_eq!(
+            outbox.clear(&crate::model::SpaceFilter::Any).await.unwrap(),
+            3
+        );
+        outbox.enqueue(&job(big)).await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn keys_made_from_requests_are_bounded() {
+        let hot = MemoryHot::default();
+        hot.set("other", "stays", Some(Duration::from_secs(1)))
+            .await
+            .unwrap();
+        let value = "v".repeat(1000);
+        for n in 0..10_000u64 {
+            let ttl = Some(Duration::from_secs(1000 + n));
+            assert!(
+                hot.compare_and_set(&format!("mail:idem:{n}"), None, &value, ttl)
+                    .await
+                    .unwrap()
+            );
+        }
+        let kept = hot.scan("mail:idem:", 100_000).await.unwrap().len();
+        assert!((3000..5000).contains(&kept), "{kept}");
+        assert!(hot.get("mail:idem:9999").await.unwrap().is_some());
+        assert!(hot.get("mail:idem:0").await.unwrap().is_none());
+        assert!(hot.get("other").await.unwrap().is_some());
     }
 }

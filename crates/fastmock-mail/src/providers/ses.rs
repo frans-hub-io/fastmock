@@ -480,7 +480,7 @@ pub fn parse_v2_bulk(req: &Request<'_>) -> Result<Parsed, Fail> {
                 + c.text.as_ref().map_or(0, String::len)
                 + c.html.as_ref().map_or(0, String::len)
         });
-    let mut fan = Fanout::new(shared, body.bulk_email_entries.len())?;
+    let mut fan = Fanout::new(shared, body.bulk_email_entries.len(), req.room)?;
     let mut items = Vec::with_capacity(body.bulk_email_entries.len());
     for e in body.bulk_email_entries {
         let item = (|| -> Result<OutMessage, Fail> {
@@ -1040,6 +1040,7 @@ mod tests {
             body,
             form: &[],
             max_bytes: 1 << 20,
+            room: None,
         }
     }
 
@@ -1223,6 +1224,7 @@ mod tests {
             body: b"",
             form: &form,
             max_bytes: 1 << 20,
+            room: None,
         };
         let p = parse_v1(&req).unwrap();
         let m = p.items[0].as_ref().unwrap();

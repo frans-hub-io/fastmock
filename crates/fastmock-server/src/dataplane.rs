@@ -8,6 +8,7 @@ use axum::middleware::Next;
 use axum::response::{IntoResponse, Response};
 use bytes::Bytes;
 use chrono::Utc;
+use fastmock_core::budget::Hold;
 use fastmock_core::plugin::{HOPS, SPACE, TRACEPARENT};
 use fastmock_core::{
     CapturedRequest, Correlation, Fault, FaultOrigin, InjectedFault, InjectedFaultKind,
@@ -18,6 +19,7 @@ use serde_json::json;
 use tracing::Instrument;
 use uuid::Uuid;
 
+use crate::limits::{BODY_COPIES, REQUEST_BYTES};
 use crate::state::AppState;
 use crate::telemetry;
 
@@ -50,15 +52,20 @@ fn status_class(s: u16) -> &'static str {
 /// Longest wait for the whole request body once the headers have arrived.
 const BODY_READ_TIMEOUT: Duration = Duration::from_secs(60);
 
-/// Budget permits (KiB) for a body of `len` bytes: three copies of it while the request is handled,
-/// at least one permit and at most the whole budget.
-fn permits_for(len: usize, inflight: usize) -> u32 {
-    (len.saturating_mul(3) / 1024).clamp(1, (inflight / 1024).max(1)) as u32
-}
-
 enum BodyError {
     TooLarge,
     Busy,
+}
+
+/// Bytes of the names and values of `h`.
+pub(crate) fn header_bytes(h: &axum::http::HeaderMap) -> usize {
+    h.iter().map(|(k, v)| k.as_str().len() + v.len()).sum()
+}
+
+/// What a request with `body` bytes of body holds, next to `base` for itself and its headers. A body
+/// that alone fills the share of a client gets all of it.
+fn weight(app: &AppState, base: usize, body: usize) -> usize {
+    (base + body.saturating_mul(BODY_COPIES)).min(app.budget.limits().per_address)
 }
 
 /// Reads a request body of at most `FASTMOCK_MAX_BODY_BYTES`. A body whose length was not known in
@@ -67,7 +74,8 @@ enum BodyError {
 async fn read_body(
     app: &AppState,
     mut body: Body,
-    mut held: Option<&mut tokio::sync::OwnedSemaphorePermit>,
+    base: usize,
+    held: &mut Hold,
 ) -> Result<Bytes, BodyError> {
     use http_body_util::BodyExt;
     let max = app.cfg.max_body_bytes;
@@ -83,24 +91,29 @@ async fn read_body(
             return Err(BodyError::TooLarge);
         }
         buf.extend_from_slice(&data);
-        if let Some(p) = held.as_deref_mut() {
-            let need = permits_for(buf.len(), app.cfg.max_inflight_body_bytes) as usize;
-            if need > p.num_permits() {
-                let more = tokio::time::timeout(
-                    Duration::from_secs(10),
-                    app.body_budget
-                        .clone()
-                        .acquire_many_owned((need - p.num_permits()) as u32),
-                )
-                .await;
-                match more {
-                    Ok(Ok(m)) => p.merge(m),
-                    _ => return Err(BodyError::Busy),
-                }
-            }
+        if weight(app, base, buf.len()) > held.bytes() {
+            let need = weight(app, base, buf.len().next_multiple_of(BODY_STEP));
+            held.grow(need).await.map_err(|_| BodyError::Busy)?;
         }
     }
     Ok(buf.freeze())
+}
+
+/// A body of unknown length is counted in steps of this size.
+const BODY_STEP: usize = 16 * 1024;
+/// Responses up to this size are part of the share of their request.
+const SMALL_RESPONSE: usize = 64 * 1024;
+
+pub(crate) fn server_busy() -> Response {
+    metrics::counter!("fastmock_requests_rejected_total", "reason" => "busy").increment(1);
+    let mut r = (
+        StatusCode::SERVICE_UNAVAILABLE,
+        axum::Json(json!({"error": "server busy: too many large requests in flight"})),
+    )
+        .into_response();
+    r.headers_mut()
+        .insert("retry-after", HeaderValue::from_static("1"));
+    r
 }
 
 pub async fn data_plane_middleware(
@@ -142,37 +155,21 @@ pub async fn data_plane_middleware(
         .or(exact.map(|n| n as usize))
         .unwrap_or(0)
         .min(app.cfg.max_body_bytes);
-    let permits = permits_for(reserve, app.cfg.max_inflight_body_bytes);
-    let budget = if grpc {
-        None
-    } else {
-        Some(
-            tokio::time::timeout(
-                Duration::from_secs(10),
-                app.body_budget.clone().acquire_many_owned(permits),
-            )
-            .await,
-        )
+    let base = REQUEST_BYTES + BODY_COPIES * header_bytes(&parts.headers);
+    let client = crate::conn::client(&app.budget);
+    // A gRPC call counts itself.
+    let first = if grpc { 0 } else { weight(&app, base, reserve) };
+    let held = match client.try_hold(first) {
+        Ok(h) => Ok(h),
+        Err(_) => client.hold(first).await,
     };
-    let mut held = match budget {
-        None => None,
-        Some(Ok(Ok(p))) => Some(p),
-        _ => {
-            metrics::counter!("fastmock_requests_rejected_total", "reason" => "busy").increment(1);
-            let mut r = (
-                StatusCode::SERVICE_UNAVAILABLE,
-                axum::Json(json!({"error": "server busy: too many large requests in flight"})),
-            )
-                .into_response();
-            r.headers_mut()
-                .insert("retry-after", HeaderValue::from_static("1"));
-            return r;
-        }
+    let Ok(mut held) = held else {
+        return server_busy();
     };
     let (bytes, grpc_body) = match grpc {
         true => (Bytes::new(), Some(body)),
         false => {
-            match tokio::time::timeout(BODY_READ_TIMEOUT, read_body(&app, body, held.as_mut()))
+            match tokio::time::timeout(BODY_READ_TIMEOUT, read_body(&app, body, base, &mut held))
                 .await
             {
                 Err(_) => {
@@ -185,20 +182,7 @@ pub async fn data_plane_middleware(
                         .into_response();
                 }
                 Ok(Ok(b)) => (b, None),
-                Ok(Err(BodyError::Busy)) => {
-                    metrics::counter!("fastmock_requests_rejected_total", "reason" => "busy")
-                        .increment(1);
-                    let mut r = (
-                        StatusCode::SERVICE_UNAVAILABLE,
-                        axum::Json(
-                            json!({"error": "server busy: too many large requests in flight"}),
-                        ),
-                    )
-                        .into_response();
-                    r.headers_mut()
-                        .insert("retry-after", HeaderValue::from_static("1"));
-                    return r;
-                }
+                Ok(Err(BodyError::Busy)) => return server_busy(),
                 Ok(Err(BodyError::TooLarge)) => {
                     metrics::counter!("fastmock_requests_rejected_total", "reason" => "body_too_large")
                     .increment(1);
@@ -350,28 +334,46 @@ pub async fn data_plane_middleware(
         resp.headers_mut()
             .insert(HeaderName::from_static(TRACE_HEADER), v);
     }
-    let exact = axum::body::HttpBody::size_hint(resp.body()).exact();
-    let (resp, response_body) = if reset
-        || !app.cfg.journal_enabled
-        || !exact.is_some_and(|n| n as usize <= MAX_JOURNAL_RESPONSE)
-    {
-        (resp, Bytes::new())
-    } else {
-        let (rparts, rbody) = resp.into_parts();
-        let rewrap = |b: Body| match rparts.extensions.get::<crate::proxy::BodyPermit>() {
-            Some(p) => p.clone().wrap(b),
-            None => b,
-        };
-        match to_bytes(rbody, MAX_JOURNAL_RESPONSE).await {
-            Ok(b) => {
-                let body = rewrap(Body::from(b.clone()));
-                (Response::from_parts(rparts, body), b)
-            }
-            Err(e) => {
-                tracing::warn!(error = %e, "reading the response for the journal failed");
-                (Response::from_parts(rparts, Body::empty()), Bytes::new())
+    let exact = axum::body::HttpBody::size_hint(resp.body())
+        .exact()
+        .map(|n| n as usize);
+    let keep = app.cfg.journal_enabled || exact.is_some_and(|n| n > SMALL_RESPONSE);
+    let (resp, response_body) = match exact {
+        Some(n) if !reset && keep && n <= MAX_JOURNAL_RESPONSE => {
+            let (mut rparts, rbody) = resp.into_parts();
+            match to_bytes(rbody, MAX_JOURNAL_RESPONSE).await {
+                Ok(b) => {
+                    // A large answer that only this request has stays counted until it is sent.
+                    if n > SMALL_RESPONSE
+                        && b.is_unique()
+                        && rparts
+                            .extensions
+                            .get::<crate::proxy::BodyPermit>()
+                            .is_none()
+                    {
+                        let need = n.min(app.budget.limits().per_address);
+                        let _ = held.try_set(held.bytes().min(need));
+                        if held.grow(need).await.is_err() {
+                            return server_busy();
+                        }
+                        rparts
+                            .extensions
+                            .insert(crate::proxy::BodyPermit::new(held));
+                    }
+                    let body = Body::from(b.clone());
+                    let body = match rparts.extensions.get::<crate::proxy::BodyPermit>() {
+                        Some(p) => p.clone().wrap(body),
+                        None => body,
+                    };
+                    (Response::from_parts(rparts, body), b)
+                }
+                Err(e) => {
+                    tracing::warn!(error = %e, "reading the response for the journal failed");
+                    (Response::from_parts(rparts, Body::empty()), Bytes::new())
+                }
             }
         }
+        _ => (resp, Bytes::new()),
     };
     let elapsed = start.elapsed();
     let labels = [
@@ -425,18 +427,7 @@ pub async fn data_plane_middleware(
         tokio::spawn(finish_grpc_journal(app.clone(), log, entry, start));
         return resp;
     }
-    let slot = if app.cfg.journal_enabled {
-        match app.journal_tx.clone().try_reserve_owned() {
-            Ok(p) => Some(p),
-            Err(_) => {
-                metrics::counter!("fastmock_journal_dropped_total").increment(1);
-                None
-            }
-        }
-    } else {
-        None
-    };
-    if let Some(slot) = slot {
+    if let Some(slot) = app.journal_slot() {
         let r = &app.redactor;
         let resp_ct = resp
             .headers()
@@ -466,7 +457,7 @@ pub async fn data_plane_middleware(
             grpc: None,
             fault: injected,
         };
-        slot.send(entry);
+        app.journal(slot, entry);
     }
     resp
 }
@@ -500,11 +491,8 @@ async fn finish_grpc_journal(
     });
     entry.fault = InjectedFault::merge(entry.fault.take(), injected);
     entry.duration_ms = start.elapsed().as_millis() as u64;
-    match app.journal_tx.clone().try_reserve_owned() {
-        Ok(slot) => {
-            slot.send(entry);
-        }
-        Err(_) => metrics::counter!("fastmock_journal_dropped_total").increment(1),
+    if let Some(slot) = app.journal_slot() {
+        app.journal(slot, entry);
     }
 }
 

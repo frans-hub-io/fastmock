@@ -75,3 +75,15 @@ async fn the_registration_cache_is_bounded_and_keyed_by_the_schema() {
     let n = r.registered_entries().await;
     assert!(n <= 1024, "{n} entries");
 }
+
+#[tokio::test]
+async fn a_huge_registry_answer_is_refused() {
+    let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
+    let router = Router::new().fallback(async || "x".repeat(5 * 1024 * 1024));
+    let l = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!("http://{}", l.local_addr().unwrap());
+    tokio::spawn(async move { axum::serve(l, router).await.unwrap() });
+    let r = SchemaRegistry::new(&url).unwrap();
+    let e = r.register("s", SCHEMA).await.unwrap_err().to_string();
+    assert!(e.contains("larger than"), "{e}");
+}

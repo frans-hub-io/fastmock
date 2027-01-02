@@ -152,9 +152,10 @@ ingress (see [Helm: TLS](helm.md#tls-and-mtls)).
 | Variable | Type | Default | Effect |
 |---|---|---|---|
 | `FASTMOCK_MAX_BODY_BYTES` | bytes | `10485760` (10 MiB) | Largest request body on the data port. Larger requests get `413 {"error":"request body too large"}` (checked against `Content-Length` before reading, and while reading chunked bodies). |
-| `FASTMOCK_MAX_INFLIGHT_BODY_BYTES` | bytes | `268435456` (256 MiB) | Memory budget for request bodies being processed at the same time. Each request reserves three times its `Content-Length` (or three times `FASTMOCK_MAX_BODY_BYTES` when the length is unknown). A request that cannot get its share within 10 seconds gets `503 {"error":"server busy: too many large requests in flight"}` with `Retry-After: 1`. Must be at least `FASTMOCK_MAX_BODY_BYTES`. |
+| `FASTMOCK_MAX_INFLIGHT_BODY_BYTES` | bytes | a quarter of the [memory limit](#memory-and-connections) | Memory budget for the data of open requests, gRPC calls, WebSocket sessions and mail sessions together. A request is counted with three times its body as it arrives. One client address gets at most half of the budget, HTTP and mail at most three quarters each. A request that finds no room within 10 seconds gets `503 {"error":"server busy: too many large requests in flight"}` with `Retry-After: 1`, a gRPC call `RESOURCE_EXHAUSTED`, a WebSocket close code `1013`, an SMTP message `452`. Must be at least `FASTMOCK_MAX_BODY_BYTES`. |
 | `FASTMOCK_MAX_DELAY` | duration | `15m` | Upper bound for response `delay`, chaos delays and SSE event delays. Callback delays have their own limit of 7 days. |
 | `FASTMOCK_HEADER_READ_TIMEOUT` | duration | `30s` | Time an HTTP/1.1 client has to send the complete request headers on either port. |
+| `FASTMOCK_MAX_HEADER_BYTES` | bytes | `65536` | Largest request line and headers of an HTTP/1.1 request on either port, 8 KiB to 1 MiB; larger ones get `431`. |
 | `FASTMOCK_HTTP2_MAX_CONCURRENT_STREAMS` | integer | `200` | Concurrent HTTP/2 streams (requests, gRPC calls) per client connection on the data port, 1 to 10,000. |
 | `FASTMOCK_SHUTDOWN_DELAY` | duration | `5s` | After SIGTERM or Ctrl-C: `/readyz` starts returning 503 at once, the listeners stay open for this long so load balancers can stop sending traffic, then open connections get up to 20 seconds to finish. |
 | `FASTMOCK_RECORDING_MAX_STUBS` | integer | `1000` | Number of stubs one recording session may create; further new exchanges are proxied but not stored (`fastmock_recording_skipped_total{reason="limit"}`). |
@@ -162,6 +163,23 @@ ingress (see [Helm: TLS](helm.md#tls-and-mtls)).
 | `FASTMOCK_JOURNAL_SCAN_MAX_WORK` | integer | `4294967296` | Work budget of one scan: the sum, over scanned journal entries, of the entry size in bytes (body, path, query and headers plus 64) times the weight of the pattern (number of matchers plus 1 per KiB of pattern JSON). A scan that would exceed it stops and answers `422`. |
 | `FASTMOCK_JOURNAL_SCAN_CONCURRENCY` | integer | `2` | Scans that run at the same time per replica (minimum 1). One caller, and one space, holds at most half of them (at least one), so that it does not hold up the others. A scan that does not get a slot within 5 seconds answers `503`. |
 | `FASTMOCK_UNMATCHED_DETAILS` | boolean | `false` | Adds `nearMisses` (the three closest stubs and why they did not match) to the 404 body of unmatched data-plane requests. Off by default because it reveals stub definitions to callers of the data port; the same information is always available to viewers through `POST /__admin/requests/near-misses`. |
+
+### Memory and connections
+
+FastMock divides the memory limit of its container (the cgroup limit; 1 GiB when there is none) among the things
+clients and stored data can fill, so that they fit together with the process itself. Every part can be set on its
+own; keep the sum below about three quarters of the limit.
+
+| Variable | Type | Default | Effect |
+|---|---|---|---|
+| `FASTMOCK_MEMORY_LIMIT_BYTES` | bytes | the limit of the container, else 1 GiB | What the defaults below and `FASTMOCK_MAX_INFLIGHT_BODY_BYTES` are derived from. Set it when FastMock shares a machine with other programs. |
+| `FASTMOCK_MAX_CONNECTIONS` | integer | one per 64 KiB of the limit, 1,024 to 65,536 (8,192 with 512 MiB) | Open connections of the data port. Further ones get `503` and are closed (`fastmock_connections_refused_total`). |
+| `FASTMOCK_MAX_CONNECTIONS_PER_IP` | integer | half of `FASTMOCK_MAX_CONNECTIONS` | Open connections of one client address (IPv6: one /64) on the data port. |
+| `FASTMOCK_ADMIN_MAX_CONNECTIONS`, `FASTMOCK_ADMIN_MAX_CONNECTIONS_PER_IP` | integer | `1024`, a quarter of it | The same for the admin port. |
+| `FASTMOCK_PROXY_CIDRS` | list | unset | Addresses of load balancers and proxies in front of FastMock. They connect for many clients, so the limits and memory shares per client address (data, admin and mail ports) do not apply to them. |
+| `FASTMOCK_JOURNAL_MAX_BYTES` | bytes | see [Request journal](#request-journal) | Size of the journal. |
+| `FASTMOCK_JOURNAL_QUEUE_BYTES` | bytes | 1/32 of the limit | Memory of journal entries waiting to be written; more are dropped like with a full `FASTMOCK_JOURNAL_QUEUE`. |
+| `FASTMOCK_MAIL_MEMORY_BYTES` | bytes | 5/32 of the limit | Messages of all spaces together in memory mode; the oldest message of the space that holds the most goes first. |
 
 ## gRPC
 
@@ -184,7 +202,8 @@ ingress (see [Helm: TLS](helm.md#tls-and-mtls)).
 |---|---|---|---|
 | `FASTMOCK_JOURNAL_ENABLED` | boolean | `true` | Record data-plane requests and responses. |
 | `FASTMOCK_JOURNAL_RETENTION` | duration | `24h` | Entries older than this are deleted (checked once a minute). In memory mode the journal also keeps at most the latest 100,000 entries. |
-| `FASTMOCK_JOURNAL_MAX_BODY_BYTES` | bytes | `65536` | Request and response bodies are stored up to this size and marked `…[truncated N bytes]` beyond it. Also limits the bodies shown by `GET /__admin/callbacks`. |
+| `FASTMOCK_JOURNAL_MAX_BYTES` | bytes | memory mode: an eighth of the [memory limit](#memory-and-connections) for all spaces together; PostgreSQL: `4294967296` (4 GiB) per space | Size of the journal; the oldest entries go first. In memory mode they are taken from the space that holds the most, so a busy space does not push out the entries of the others. With PostgreSQL every space (and the global area) has this size for itself; it is enforced about once a minute, and `0` turns it off. |
+| `FASTMOCK_JOURNAL_MAX_BODY_BYTES` | bytes | `65536` | Request and response bodies are stored up to this size and marked `…[truncated N bytes]` beyond it. Headers are stored up to 16 KiB together. Also limits the bodies shown by `GET /__admin/callbacks`. |
 | `FASTMOCK_JOURNAL_QUEUE` | integer | `2048` | Entries waiting to be written. The journal is written in the background after the response; when the queue is full, entries are dropped and counted in `fastmock_journal_dropped_total`. |
 | `FASTMOCK_REDACT_HEADERS` | list | see below | Header names (case-insensitive) whose values are masked as `***` (an `Authorization`-style scheme such as `Bearer` is kept). Replaces the default list. |
 | `FASTMOCK_REDACT_JSON_KEYS` | list | see below | Field names masked in JSON, form, XML and multipart bodies, in query strings and in URLs. Each part of a nested name counts (`user[password]`, `user.password`). Matching ignores case, `-` and `_`. Replaces the default list. |
@@ -317,7 +336,7 @@ See [Message capture](../guide/message-capture.md).
 | `FASTMOCK_CAPTURE_MAX_SOURCES` | integer | `50` | Sources in total, 1..1000. |
 | `FASTMOCK_CAPTURE_MAX_MESSAGES` | integer | `1000` | Messages kept per source, 1..100000. |
 | `FASTMOCK_CAPTURE_MAX_MESSAGE_BYTES` | integer | `1048576` | Body bytes kept per message, at most 16 MiB; longer bodies are cut. |
-| `FASTMOCK_CAPTURE_MAX_BYTES` | integer | `268435456` | Bytes of all stored messages, 1 MiB to 1 TiB; the oldest are removed beyond it. |
+| `FASTMOCK_CAPTURE_MAX_BYTES` | integer | `268435456`; in memory mode 3/32 of the [memory limit](#memory-and-connections) | Bytes of all stored messages, 1 MiB to 1 TiB; the oldest are removed beyond it. |
 | `FASTMOCK_CAPTURE_MAX_SPACE_BYTES` | integer | a quarter of `FASTMOCK_CAPTURE_MAX_BYTES` | Bytes of the stored messages of one space (and of the global area), at least 64 KiB and at most `FASTMOCK_CAPTURE_MAX_BYTES`; the oldest of that space are removed beyond it. |
 | `FASTMOCK_CAPTURE_MAX_AGE` | duration | `24h` | Retention by age. |
 | `FASTMOCK_CAPTURE_KAFKA_TOPICS` | list | none | Topics capture sources may read: names, `prefix*` or `*`. Without it, only sources from the configuration read Kafka; sources created through the API are refused. Internal topics (`__*`) are always refused. |
@@ -354,9 +373,9 @@ variable is ignored. See [Mail](../guide/mail.md).
 | `FASTMOCK_MAIL_MAX_CONNECTIONS` | integer | `256` | Open connections over all mail listeners per replica. |
 | `FASTMOCK_MAIL_MAX_CONNECTIONS_PER_IP` | integer | `32` | Open mail connections per client address; at most `FASTMOCK_MAIL_MAX_CONNECTIONS`. |
 | `FASTMOCK_MAIL_MAX_AUTH_FAILURES` | integer | `3` | Failed logins per connection before it is closed. |
-| `FASTMOCK_MAIL_LOGIN_FAILURE_LIMIT` | integer | `5` | Failed SMTP AUTH, IMAP and POP3 logins per client address and per user name within 5 minutes; after that, logins from that address or for that user are refused without checking the password for 30 seconds, doubling with each further failure up to 15 minutes. Counted across connections, and across replicas through Valkey with `FASTMOCK_STORAGE=postgres`. `0` turns this off. |
+| `FASTMOCK_MAIL_LOGIN_FAILURE_LIMIT` | integer | `5` | Failed SMTP AUTH, IMAP and POP3 logins of one client address for one user within 5 minutes; after that, passwords for that user from that address are refused without a check for 30 seconds, doubling with each further failure up to 15 minutes. Ten times as many failures for a user from any address, or from one address for any user, block that user or address for everyone who has not logged in from the same address with the same name in the last 7 days. Managed tokens are never blocked. Counted across connections, and across replicas through Valkey with `FASTMOCK_STORAGE=postgres`. `0` turns this off. |
 | `FASTMOCK_MAIL_MAX_MESSAGES` | integer | `1000` | Messages kept per space (and in the global area); the oldest are removed first. |
-| `FASTMOCK_MAIL_MAX_BYTES` | bytes | `268435456` (256 MiB) | Raw message bytes kept per space (and in the global area); the oldest messages are removed first, the newest one always stays. At least `FASTMOCK_MAIL_MAX_MESSAGE_BYTES`. |
+| `FASTMOCK_MAIL_MAX_BYTES` | bytes | `268435456` (256 MiB) | Raw message bytes kept per space (and in the global area); the oldest messages are removed first, the newest one always stays. In memory mode `FASTMOCK_MAIL_MEMORY_BYTES` also applies. At least `FASTMOCK_MAIL_MAX_MESSAGE_BYTES`. |
 | `FASTMOCK_MAIL_MAX_MAILBOXES` | integer | `10000` | IMAP/POP3 mailboxes per space (and in the global area). Messages to further addresses are still stored and shown in the admin API, but get no mailbox; the first refusal per space is logged. Mailboxes without messages and without a password are removed by the retention sweep. |
 | `FASTMOCK_MAIL_MAX_AGE` | duration | `7d` | Messages older than this are removed (checked once a minute). |
 
