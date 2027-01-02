@@ -360,11 +360,11 @@ The UI signs in through the admin port (backend for frontend): the browser never
 
 1. `GET /__admin/auth/login?return=/ui/stubs` answers `302` to the provider's authorization endpoint with
    `response_type=code`, `state`, `nonce` and a PKCE `code_challenge` (S256). The pending login (nonce, PKCE
-   verifier, return path) is kept for 10 minutes in the hot store (Valkey, or process memory in memory mode) under
-   the hash of `state`. A short-lived cookie `__Host-fastmock_login` ties the callback to the browser that started
-   the login, so a callback URL sent to someone else does not sign them in.
-2. The provider redirects to `GET /__admin/auth/callback?code=...&state=...`. FastMock takes the pending login
-   (each `state` works once), checks the login cookie, exchanges the code (with the client secret and the PKCE
+   verifier, return path) is encrypted in the cookie `__Host-fastmock_login`, which is valid for 10 minutes and opens
+   only together with its `state`. The server stores nothing at this point, and a callback URL sent to someone else
+   does not sign them in. The key comes from the client secret, so use a long random one.
+2. The provider redirects to `GET /__admin/auth/callback?code=...&state=...`. FastMock opens the login
+   cookie (once per `state` on a replica; the provider refuses a code that was used), exchanges the code (with the client secret and the PKCE
    verifier) and validates the ID token: signature against the provider's JWKS, `iss`, `aud`, `azp` when
    present, `exp`, `nbf`, `iat` (60 seconds of clock skew) and `nonce`. Accepted algorithms: RS256, PS256, ES256
    and EdDSA (Ed25519); `none` and HMAC algorithms are always rejected. A token signed with an unknown key id
@@ -504,8 +504,8 @@ the provider may live on a private network. The client authenticates at the toke
 `client_secret_basic`, or `client_secret_post` when the provider supports only that. The JWKS is refreshed every
 hour and on an unknown key id.
 
-Starting logins is limited to a burst of 100 and 10 per second per replica (`429` above), so anonymous callers
-cannot fill the hot store with pending logins.
+Starting a login stores nothing and has no limit. A replica sends at most 64 token requests at a time; further
+sign-ins wait up to 10 seconds for their turn.
 
 ### Keycloak
 

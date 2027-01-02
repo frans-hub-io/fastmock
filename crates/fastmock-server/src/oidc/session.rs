@@ -1,7 +1,9 @@
 //! Server-side sessions and pending logins in the hot store (Valkey, or process memory in memory
 //! mode). Keys hold only SHA-256 hashes of the browser-held secrets.
 
-use std::time::Duration;
+use std::collections::{HashSet, VecDeque};
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
 
 use fastmock_core::HotStore;
 use serde::{Deserialize, Serialize};
@@ -149,39 +151,85 @@ impl Sessions<'_> {
     }
 }
 
-/// A login between the redirect to the IdP and the callback.
-#[derive(Clone, Debug, Serialize, Deserialize)]
+pub use franshub_oidc::session::PendingLogin;
+
+/// A login as releases up to 0.1.2 kept it in the hot store.
+#[derive(Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
-pub struct PendingLogin {
-    pub nonce: String,
-    pub verifier: String,
-    pub return_to: String,
-    /// SHA-256 of the login cookie that ties the callback to the browser that started the login.
-    pub browser: String,
+struct StoredLogin {
+    nonce: String,
+    verifier: String,
+    return_to: String,
+    browser: String,
 }
 
-pub async fn put_pending(hot: &dyn HotStore, state: &str, p: &PendingLogin) -> anyhow::Result<()> {
-    hot.set(
-        &format!("{LOGIN_PREFIX}{}", digest(state)),
-        &serde_json::to_string(p)?,
-        Some(LOGIN_TTL),
-    )
-    .await
+/// Used logins that are remembered; the oldest make room.
+const MAX_USED: usize = 10_000;
+
+/// Logins that came back to this replica, so that the cookie of one causes one token request however often
+/// it is sent. In memory and bounded: anybody can start a login, and must not fill the hot store with them.
+#[derive(Default)]
+pub struct UsedLogins(Mutex<Used>);
+
+#[derive(Default)]
+struct Used {
+    states: HashSet<Arc<str>>,
+    /// The oldest first.
+    order: VecDeque<(Instant, Arc<str>)>,
 }
 
-/// Takes a pending login out of the store: only the first caller with a state gets it.
-pub async fn take_pending(hot: &dyn HotStore, state: &str) -> anyhow::Result<Option<PendingLogin>> {
+impl UsedLogins {
+    fn first(&self, state: &str) -> bool {
+        // For longer than the cookie opens, also when the clocks of two replicas differ.
+        let keep = LOGIN_TTL + Duration::from_secs(60);
+        let state: Arc<str> = digest(state).into();
+        let mut used = self.0.lock().unwrap_or_else(|e| e.into_inner());
+        let Used { states, order } = &mut *used;
+        while let Some((at, oldest)) = order.front()
+            && (order.len() >= MAX_USED || at.elapsed() > keep)
+        {
+            states.remove(oldest);
+            order.pop_front();
+        }
+        let first = states.insert(state.clone());
+        if first {
+            order.push_back((Instant::now(), state));
+        }
+        first
+    }
+}
+
+/// The login that the cookie of this browser and `state` belong to. A replica gives it out once.
+pub async fn take_pending(
+    hot: &dyn HotStore,
+    (seal, used): (&franshub_oidc::LoginSeal, &UsedLogins),
+    state: &str,
+    cookie: &str,
+) -> anyhow::Result<Option<PendingLogin>> {
     if !looks_like_secret(state) {
         return Ok(None);
     }
     let key = format!("{LOGIN_PREFIX}{}", digest(state));
-    let Some(raw) = hot.get(&key).await? else {
-        return Ok(None);
-    };
-    if !hot.delete(&key).await? {
-        return Ok(None);
+    if looks_like_secret(cookie) {
+        // Started on a replica of an older release, before or during an update.
+        let Some(raw) = hot.get(&key).await? else {
+            return Ok(None);
+        };
+        if !hot.delete(&key).await? {
+            return Ok(None);
+        }
+        let stored = serde_json::from_str::<StoredLogin>(&raw).ok();
+        return Ok(stored
+            .filter(|p| p.browser == digest(cookie))
+            .map(|p| PendingLogin {
+                nonce: p.nonce,
+                verifier: p.verifier,
+                return_to: p.return_to,
+                browser: p.browser,
+            }));
     }
-    Ok(serde_json::from_str(&raw).ok())
+    let now = chrono::Utc::now().timestamp();
+    Ok(seal.open(state, cookie, now).filter(|_| used.first(state)))
 }
 
 #[cfg(test)]
@@ -218,18 +266,85 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn pending_logins_are_single_use() {
+    async fn pending_logins_are_single_use_and_bound_to_state_and_browser() {
         let hot = MemoryHot::default();
-        let state = random_secret();
-        let p = PendingLogin {
-            nonce: "n".into(),
-            verifier: "v".into(),
-            return_to: "/ui/".into(),
-            browser: "b".into(),
+        let seal = franshub_oidc::LoginSeal::new(
+            "https://idp.example.com/",
+            "fastmock",
+            "a-long-random-client-secret",
+        );
+        let seal = (&seal, &UsedLogins::default());
+        let now = chrono::Utc::now().timestamp();
+        let start = |at: i64| {
+            let (state, p) = (
+                random_secret(),
+                PendingLogin {
+                    nonce: random_secret(),
+                    verifier: random_secret(),
+                    return_to: "/ui/stubs".into(),
+                    browser: String::new(),
+                },
+            );
+            let cookie = seal.0.seal(&state, &p, at).unwrap();
+            (state, cookie, p)
         };
-        put_pending(&hot, &state, &p).await.unwrap();
-        assert!(take_pending(&hot, &state).await.unwrap().is_some());
-        assert!(take_pending(&hot, &state).await.unwrap().is_none());
-        assert!(take_pending(&hot, "x").await.unwrap().is_none());
+        let (state, cookie, p) = start(now);
+        let (other_state, other_cookie, _) = start(now);
+        for (s, c) in [(&state, &other_cookie), (&other_state, &cookie)] {
+            assert!(take_pending(&hot, seal, s, c).await.unwrap().is_none());
+        }
+        let got = take_pending(&hot, seal, &state, &cookie).await.unwrap();
+        let got = got.expect("a failed attempt with another cookie does not use the login up");
+        assert_eq!(
+            (got.nonce, got.verifier, got.return_to),
+            (p.nonce, p.verifier, p.return_to)
+        );
+        assert!(
+            take_pending(&hot, seal, &state, &cookie)
+                .await
+                .unwrap()
+                .is_none()
+        );
+        assert!(
+            take_pending(&hot, seal, "x", &cookie)
+                .await
+                .unwrap()
+                .is_none()
+        );
+        let (old, cookie, _) = start(now - LOGIN_TTL.as_secs() as i64 - 5);
+        assert!(
+            take_pending(&hot, seal, &old, &cookie)
+                .await
+                .unwrap()
+                .is_none()
+        );
+    }
+
+    #[tokio::test]
+    async fn a_login_of_an_older_release_still_ends() {
+        let hot = MemoryHot::default();
+        let seal = franshub_oidc::LoginSeal::new("https://idp.example.com/", "fastmock", "secret");
+        let seal = (&seal, &UsedLogins::default());
+        let store = async |state: &str, browser: &str| {
+            let old = serde_json::json!({
+                "nonce": "n", "verifier": "v", "returnTo": "/ui/", "browser": digest(browser),
+            });
+            hot.set(
+                &format!("{LOGIN_PREFIX}{}", digest(state)),
+                &old.to_string(),
+                Some(LOGIN_TTL),
+            )
+            .await
+            .unwrap();
+        };
+        let (state, browser) = (random_secret(), random_secret());
+        store(&state, &browser).await;
+        let got = take_pending(&hot, seal, &state, &browser).await.unwrap();
+        assert_eq!(got.unwrap().verifier, "v");
+        let again = take_pending(&hot, seal, &state, &browser).await.unwrap();
+        assert!(again.is_none());
+        store(&state, &browser).await;
+        let other = take_pending(&hot, seal, &state, &random_secret()).await;
+        assert!(other.unwrap().is_none());
     }
 }

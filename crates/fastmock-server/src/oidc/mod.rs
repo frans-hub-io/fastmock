@@ -42,8 +42,12 @@ struct Refreshes {
     last: Option<Instant>,
     unknown: HashMap<String, Instant>,
 }
-const LOGIN_BURST: f64 = 100.0;
-const LOGINS_PER_SECOND: f64 = 10.0;
+/// Audit entries about failed sign-ins without a user: anybody can cause them.
+const UNKNOWN_FAILURES: f64 = 100.0;
+const UNKNOWN_FAILURES_PER_SECOND: f64 = 10.0;
+/// Token requests of a replica at a time, and how long a sign-in waits for its turn.
+const EXCHANGES: usize = 64;
+const EXCHANGE_WAIT: Duration = Duration::from_secs(10);
 
 /// The endpoints of the provider, from its discovery document.
 #[derive(Debug)]
@@ -80,7 +84,10 @@ pub struct Oidc {
     provider: RwLock<Option<Arc<Provider>>>,
     jwks: RwLock<Arc<JwkSet>>,
     refreshed: tokio::sync::Mutex<Refreshes>,
-    limiter: Mutex<Bucket>,
+    unknown_failures: Mutex<Bucket>,
+    exchanges: tokio::sync::Semaphore,
+    seal: franshub_oidc::LoginSeal,
+    used: session::UsedLogins,
 }
 
 fn load_ca(path: &std::path::Path) -> anyhow::Result<Vec<reqwest::Certificate>> {
@@ -196,6 +203,11 @@ impl Oidc {
         }))?;
         let token_http = client(reqwest::redirect::Policy::none())?;
         metrics::gauge!("fastmock_oidc_ready").set(0.0);
+        let seal = franshub_oidc::LoginSeal::new(
+            settings.issuer_url.as_str(),
+            &settings.client_id,
+            &settings.client_secret,
+        );
         Ok(Arc::new(Self {
             settings,
             http,
@@ -204,10 +216,13 @@ impl Oidc {
             provider: RwLock::new(None),
             jwks: RwLock::new(Arc::new(JwkSet::default())),
             refreshed: tokio::sync::Mutex::new(Refreshes::default()),
-            limiter: Mutex::new(Bucket {
-                tokens: LOGIN_BURST,
+            unknown_failures: Mutex::new(Bucket {
+                tokens: UNKNOWN_FAILURES,
                 at: Instant::now(),
             }),
+            exchanges: tokio::sync::Semaphore::new(EXCHANGES),
+            seal,
+            used: session::UsedLogins::default(),
         }))
     }
 
@@ -500,12 +515,22 @@ impl Oidc {
         ))
     }
 
-    /// Takes one login start from the per-replica budget (burst 100, 10 per second).
-    pub fn admit_login(&self) -> bool {
-        let mut b = self.limiter.lock().unwrap_or_else(|e| e.into_inner());
+    /// Waits for the turn to send a token request; `None` when none came in time.
+    pub async fn exchange_turn(&self) -> Option<tokio::sync::SemaphorePermit<'_>> {
+        let turn = tokio::time::timeout(EXCHANGE_WAIT, self.exchanges.acquire()).await;
+        turn.ok()?.ok()
+    }
+
+    /// Whether one more failed sign-in without a user goes into the audit log (burst 100, 10 per second).
+    pub fn audits_unknown_failure(&self) -> bool {
+        let mut b = self
+            .unknown_failures
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
         let now = Instant::now();
-        b.tokens = (b.tokens + now.duration_since(b.at).as_secs_f64() * LOGINS_PER_SECOND)
-            .min(LOGIN_BURST);
+        b.tokens = (b.tokens
+            + now.duration_since(b.at).as_secs_f64() * UNKNOWN_FAILURES_PER_SECOND)
+            .min(UNKNOWN_FAILURES);
         b.at = now;
         if b.tokens >= 1.0 {
             b.tokens -= 1.0;
