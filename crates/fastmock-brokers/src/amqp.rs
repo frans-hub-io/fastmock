@@ -1017,7 +1017,7 @@ mod tests {
 
     #[tokio::test]
     async fn publishing_without_a_broker_backs_off() {
-        let _ = rustls::crypto::ring::default_provider().install_default();
+        let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
         let mut s = AmqpSettings::new("amqp://127.0.0.1:1").unwrap();
         s.connect_timeout = Duration::from_secs(2);
         let p = AmqpPublisher::new(s, "test");

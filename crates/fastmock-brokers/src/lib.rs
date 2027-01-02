@@ -6,7 +6,7 @@
 //! - [`amqp`]: a lazily connected publisher with publisher confirms ([`amqp::AmqpPublisher`]) and a capture
 //!   consumer on an exclusive, auto-delete queue ([`amqp::consume`]).
 //!
-//! TLS uses rustls with the ring provider: the Mozilla roots plus an optional CA bundle, and an optional
+//! TLS uses rustls with the aws-lc-rs provider: the Mozilla roots plus an optional CA bundle, and an optional
 //! client certificate (the same files and rules as the Kafka client, [`fastmock_kafka::TlsFiles`]).
 
 pub mod amqp;

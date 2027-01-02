@@ -30,7 +30,7 @@ spaces:
 const SIGV4: &str = "AWS4-HMAC-SHA256 Credential=AKIDEXAMPLE/20261121/us-east-1/ses/aws4_request, SignedHeaders=content-type;host;x-amz-date, Signature=5d672d79c15b13162d9279b0855cfba6789a8edb4c82c400e06b5924a6f2b5d7";
 
 fn prom() -> metrics_exporter_prometheus::PrometheusHandle {
-    let _ = rustls::crypto::ring::default_provider().install_default();
+    let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
     static H: OnceLock<metrics_exporter_prometheus::PrometheusHandle> = OnceLock::new();
     H.get_or_init(|| fastmock_server::telemetry::prometheus().unwrap())
         .clone()

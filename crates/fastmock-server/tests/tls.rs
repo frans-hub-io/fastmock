@@ -11,7 +11,7 @@ use tokio::sync::watch;
 const ADMIN: &str = "fm_admin_token_for_tls_tests_0123456789";
 
 fn prom() -> metrics_exporter_prometheus::PrometheusHandle {
-    let _ = rustls::crypto::ring::default_provider().install_default();
+    let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
     static H: OnceLock<metrics_exporter_prometheus::PrometheusHandle> = OnceLock::new();
     H.get_or_init(|| fastmock_server::telemetry::prometheus().unwrap())
         .clone()

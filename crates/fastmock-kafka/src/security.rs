@@ -234,7 +234,7 @@ pub fn client_tls_config(tls: &TlsFiles) -> anyhow::Result<Arc<rustls::ClientCon
                 .with_context(|| format!("{} contains an invalid CA certificate", ca.display()))?;
         }
     }
-    let provider = Arc::new(rustls::crypto::ring::default_provider());
+    let provider = Arc::new(rustls::crypto::aws_lc_rs::default_provider());
     let builder = rustls::ClientConfig::builder_with_provider(provider)
         .with_safe_default_protocol_versions()?
         .with_root_certificates(roots);

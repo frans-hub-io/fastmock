@@ -54,7 +54,7 @@ bindings:
 "#;
 
 fn prom() -> metrics_exporter_prometheus::PrometheusHandle {
-    let _ = rustls::crypto::ring::default_provider().install_default();
+    let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
     static H: OnceLock<metrics_exporter_prometheus::PrometheusHandle> = OnceLock::new();
     H.get_or_init(|| fastmock_server::telemetry::prometheus().unwrap())
         .clone()
@@ -796,7 +796,7 @@ async fn mqtt_stubs_async_mocks_and_capture() {
         eprintln!("FASTMOCK_TEST_MQTT not set: skipped");
         return;
     };
-    let _ = rustls::crypto::ring::default_provider().install_default();
+    let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
     let proxy = Proxy::start(host_port(&url)).await;
     let base = format!("fm-it/{}", Uuid::new_v4().simple());
     let mut cfg = capture_cfg(StorageKind::Memory);
@@ -994,7 +994,7 @@ async fn mqtt_publishes_reach_shared_subscriptions_and_capture_does_not_join_a_g
         eprintln!("FASTMOCK_TEST_MQTT not set: skipped");
         return;
     };
-    let _ = rustls::crypto::ring::default_provider().install_default();
+    let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
     let base = format!("fm-it/{}", Uuid::new_v4().simple());
     let group = format!("workers-{}", Uuid::new_v4().simple());
     let mut cfg = capture_cfg(StorageKind::Memory);
@@ -1185,7 +1185,7 @@ async fn mqtt_stubs_publish_avro_that_capture_decodes() {
         eprintln!("FASTMOCK_TEST_MQTT not set: skipped");
         return;
     };
-    let _ = rustls::crypto::ring::default_provider().install_default();
+    let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
     let (registry, seen) = fake_registry().await;
     let base = format!("fm-it/{}", Uuid::new_v4().simple());
     let mut cfg = capture_cfg(StorageKind::Memory);
@@ -1298,7 +1298,7 @@ async fn amqp_stubs_publish_avro_that_capture_decodes() {
         eprintln!("FASTMOCK_TEST_AMQP not set: skipped");
         return;
     };
-    let _ = rustls::crypto::ring::default_provider().install_default();
+    let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
     let (registry, seen) = fake_registry().await;
     let exchange = format!("fm-it-avro-{}", Uuid::new_v4().simple());
     let mut settings = amqp_settings(&url);
@@ -1384,7 +1384,7 @@ async fn amqp_stubs_async_mocks_and_capture() {
         eprintln!("FASTMOCK_TEST_AMQP not set: skipped");
         return;
     };
-    let _ = rustls::crypto::ring::default_provider().install_default();
+    let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
     let exchange = format!("fm-it-{}", Uuid::new_v4().simple());
     let mut settings = amqp_settings(&url);
     settings.declare_exchanges = true;
@@ -1624,7 +1624,7 @@ async fn one_replica_captures_and_any_replica_answers() {
         eprintln!("FASTMOCK_TEST_DATABASE_URL/FASTMOCK_TEST_VALKEY_URL not set: skipped");
         return;
     };
-    let _ = rustls::crypto::ring::default_provider().install_default();
+    let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
     let base = format!("fm-rep/{}", Uuid::new_v4().simple());
     let mut cfg = capture_cfg(storage);
     cfg.mqtt = Some(MqttSettings::new(&url).unwrap());
