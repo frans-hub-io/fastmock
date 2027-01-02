@@ -58,6 +58,29 @@ data:
   {{- with .Values.callbacks.deniedCidrs }}
   FASTMOCK_CALLBACK_DENIED_CIDRS: {{ . | quote }}
   {{- end }}
+  {{- $al := .Values.adminLimits | default dict }}
+  {{- with $al.trustedProxies }}
+  FASTMOCK_ADMIN_TRUSTED_PROXIES: {{ join "," . | quote }}
+  {{- end }}
+  {{- with $al.openBuiltinCidrs }}
+  FASTMOCK_CALLBACK_OPEN_BUILTIN_CIDRS: {{ join "," . | quote }}
+  {{- end }}
+  {{- if $al.metricsNames }}
+  FASTMOCK_METRICS_NAMES: "true"
+  {{- end }}
+  {{- if $oidc.issuer }}
+  {{- if eq (get $al "oidcBindIdentity" | toString) "false" }}
+  FASTMOCK_OIDC_BIND_IDENTITY: "false"
+  {{- end }}
+  {{- if $al.oidcPairwiseSubjects }}
+  FASTMOCK_OIDC_PAIRWISE_SUBJECTS: "true"
+  {{- end }}
+  {{- end }}
+  {{- range $key, $var := dict "maxActive" "ACTIVE" "maxPerCreator" "PER_CREATOR" "maxPerSpace" "PER_SPACE" "maxPerHour" "PER_HOUR" }}
+  {{- with dig "tokens" $key "" $al }}
+  FASTMOCK_TOKENS_MAX_{{ $var }}: {{ . | int64 | quote }}
+  {{- end }}
+  {{- end }}
   FASTMOCK_CALLBACK_WORKERS: {{ .Values.callbacks.workers | int64 | quote }}
   FASTMOCK_CALLBACK_TIMEOUT: {{ .Values.callbacks.timeout | quote }}
   FASTMOCK_JOURNAL_RETENTION: {{ .Values.journal.retention | quote }}

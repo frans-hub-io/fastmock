@@ -230,6 +230,15 @@ pub struct Engine {
     ownership: RwLock<Arc<crate::ownership::Ownership>>,
     /// Some loaded stub matches MCP calls (`request.mcp`), so paths may serve mocked MCP servers.
     has_mcp: std::sync::atomic::AtomicBool,
+    metric_names: std::sync::atomic::AtomicBool,
+}
+
+/// The label `key` of a metric, or none when metrics do not carry names.
+pub fn metric_label(names: bool, key: &'static str, name: &str) -> Vec<metrics::Label> {
+    match names {
+        true => vec![metrics::Label::new(key, name.to_string())],
+        false => Vec::new(),
+    }
 }
 
 pub const SCENARIO_PREFIX: &str = "scenario:";
@@ -273,6 +282,7 @@ impl Engine {
             )),
             ownership: RwLock::new(Arc::default()),
             has_mcp: std::sync::atomic::AtomicBool::new(false),
+            metric_names: std::sync::atomic::AtomicBool::new(false),
         }
     }
 
@@ -348,8 +358,10 @@ impl Engine {
             if set > 0 {
                 return Err(format!("{at}a proxy response must not define a body"));
             }
-            if !(p.base_url.starts_with("http://") || p.base_url.starts_with("https://")) {
-                return Err(format!("{at}proxy.baseUrl must be an http(s) URL"));
+            if !crate::outbound::http_base_url(&p.base_url) {
+                return Err(format!(
+                    "{at}proxy.baseUrl must be an http(s) URL with a host"
+                ));
             }
             if let Some(k) = p
                 .additional_headers
@@ -648,6 +660,16 @@ impl Engine {
         *self.settings.write().unwrap() = (Instant::now(), Arc::new(s));
     }
 
+    /// Whether metrics carry the names of stubs (off by default).
+    pub fn set_metric_names(&self, on: bool) {
+        self.metric_names.store(on, Ordering::Relaxed);
+    }
+
+    /// The label `key` of a metric when metrics carry names, otherwise none.
+    pub fn metric_label(&self, key: &'static str, name: &str) -> Vec<metrics::Label> {
+        metric_label(self.metric_names.load(Ordering::Relaxed), key, name)
+    }
+
     /// Paths and hosts owned by spaces; requests under them skip the stubs of other spaces.
     pub fn set_ownership(&self, o: crate::ownership::Ownership) {
         *self.ownership.write().unwrap() = Arc::new(o);
@@ -827,8 +849,11 @@ impl Engine {
                             .name
                             .clone()
                             .unwrap_or_else(|| cs.stub.id.to_string());
-                        metrics::counter!("fastmock_stub_exhausted_total", "stub" => label)
-                            .increment(1);
+                        metrics::counter!(
+                            "fastmock_stub_exhausted_total",
+                            self.metric_label("stub", &label)
+                        )
+                        .increment(1);
                         continue;
                     }
                     times_key = Some(key);
@@ -1151,6 +1176,7 @@ impl Engine {
                 );
             }
             job.url = t.render_in(&c.url, ctx)?;
+            job.templated_host |= crate::outbound::destination_moved(&c.url, &job.url);
             for (k, v) in &c.headers {
                 job.headers.insert(k.clone(), t.render_in(v, ctx)?);
             }

@@ -206,7 +206,9 @@ describe('mail helpers', () => {
       '<body><p style="color: green" onclick="alert(1)">Hi</p><a href="javascript:alert(1)">x</a><img src="https://t.example.com/a.png"><img src="data:image/png;base64,AA=="><script>alert(1)</script><iframe src="https://example.com"></iframe></body></html>';
     const blocked = prepareMailHtml(src, { nonce: 'n0nce' });
     expect(blocked.remoteImages).toBe(2);
-    expect(blocked.html).not.toMatch(/<script|<iframe|onclick|javascript:|http-equiv| src="https:|url\(https/);
+    expect(blocked.html).not.toMatch(/<script|<iframe|onclick|javascript:|refresh| src="https:|url\(https/);
+    const policy = '<meta http-equiv="Content-Security-Policy" content="default-src \'none\'; style-src \'unsafe-inline\'; img-src data:; base-uri \'none\'; form-action \'none\'">';
+    expect(blocked.html).toContain(`<head>${policy}`);
     expect(blocked.html).toContain('data-fm-blocked-src="https://t.example.com/a.png"');
     expect(blocked.html).toContain('src="data:image/png;base64,AA=="');
     expect(blocked.html).not.toMatch(/ style=/);
@@ -216,6 +218,19 @@ describe('mail helpers', () => {
     expect(allowed.html).toContain('src="https://t.example.com/a.png"');
     expect(allowed.html).toContain('url(https://t.example.com/p.gif)');
     expect(allowed.html).not.toContain('nonce=');
+    expect(allowed.html).toContain('img-src data: https:;');
+  });
+
+  it('blocks remote images of every element that can show one', () => {
+    const src =
+      '<video poster="https://t.example.com/1.png"></video><svg><image href="https://t.example.com/2.png"/><image xlink:href="https://t.example.com/3.png"/></svg>' +
+      '<div style="background-image:image-set(\'https://t.example.com/4.png\' 1x)">x</div>' +
+      '<div style="background-image:image-set(url(data:image/png;base64,AA==) 1x, \'data:image/png;base64,AA==\' type(\'image/png\') 2x)">y</div>';
+    const blocked = prepareMailHtml(src);
+    expect(blocked.remoteImages).toBe(4);
+    expect(blocked.html.replace(/data-fm-blocked-src="[^"]*"/g, '')).not.toContain('t.example.com');
+    expect(blocked.html).toContain('image-set(url(data:image/png;base64,AA==) 1x');
+    expect(prepareMailHtml(src, { allowImages: true }).remoteImages).toBe(3);
   });
 
   it('checks compose forms and raw messages like the server', () => {

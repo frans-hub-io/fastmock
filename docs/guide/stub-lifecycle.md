@@ -197,8 +197,8 @@ curl -s -X PUT http://localhost:9090/__admin/settings \
 
 | Signal | Meaning |
 |---|---|
-| `fastmock_stub_hits_total{stub}` | Responses per stub. |
-| `fastmock_stub_exhausted_total{stub}` | Requests that matched a used-up `times` stub and fell through. |
+| `fastmock_stub_hits_total` | Responses of stubs; per stub (`stub`) with `FASTMOCK_METRICS_NAMES=true`. |
+| `fastmock_stub_exhausted_total` | (the same label) Requests that matched a used-up `times` stub and fell through. |
 | `fastmock_body_file_missing_total` | Responses whose `bodyFileName` did not exist. |
 | `fastmock_proxy_pass_through_blocked_total` | Proxy stubs blocked by `proxyPassThrough: false`. |
 | `fastmock_store_errors_total{store="settings"}` | Settings could not be read; the previous settings stay in use. |

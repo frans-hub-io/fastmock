@@ -1,5 +1,39 @@
 # Release notes
 
+## 0.2.0
+
+- **One set of redaction rules.** The journal, the callbacks list, generated stubs, stubs shown to viewers, contract-test
+  excerpts, the audit log, logs and trace spans mask the same names and values, now also in nested form fields, camel
+  case header names, URLs with user names or fragments, `Location` and documents inside string values. See
+  [Security: redaction](operations/security.md#redaction).
+- **Sign-in.** Each client has a share of the token requests to the identity provider. A user name belongs to the
+  provider account that used it first, until an administrator releases it. See
+  [User names belong to one account](operations/access-control.md#user-names-belong-to-one-account).
+- **Managed tokens** have limits per creator, per space and in total, and the tokens of one creator can be listed and
+  revoked together. See [Managed tokens](operations/access-control.md#managed-tokens).
+- **Journal searches** share the scan slots between callers and spaces and are ended by
+  `FASTMOCK_JOURNAL_SCAN_TIMEOUT` everywhere.
+- **Mail view.** The message frame of the web UI has its own content security policy, and remote images of every
+  element are blocked until you ask for them.
+
+### Upgrading
+
+The database migration only adds the table `fm_oidc_identities`; grant it to the server user if you grant rights per
+table. Objects and sessions of 0.1.2 stay valid. Check these stricter defaults:
+
+- `FASTMOCK_CALLBACK_DENIED_CIDRS` **adds** ranges to the built-in ones and no longer replaces them. If you set it to
+  open a built-in range, for example loopback on a developer machine, set
+  `FASTMOCK_CALLBACK_OPEN_BUILTIN_CIDRS=127.0.0.0/8,::1/128` instead. Three IPv6 ranges are new in the built-in list
+  (`::/96`, `::ffff:0:0:0/96`, `fec0::/10`).
+- With OIDC, a user name is tied to the `sub` of its first sign-in or bearer JWT after the upgrade, and tokens without
+  `sub` are refused. With pairwise subjects set `FASTMOCK_OIDC_PAIRWISE_SUBJECTS=true`, with a provider whose `sub`
+  changes set `FASTMOCK_OIDC_BIND_IDENTITY=false`.
+- `GET /metrics` no longer carries the labels `stub`, `space` (mail), `rule` and `method` (gRPC). Dashboards and alerts
+  that use them need `FASTMOCK_METRICS_NAMES=true`.
+- `POST /__admin/tokens` answers `409` or `429` above the limits of managed tokens (5000 active, 1000 per creator and per
+  space, 500 per creator and hour by default).
+- Behind a proxy, set `FASTMOCK_ADMIN_TRUSTED_PROXIES` so that the sign-in tells clients apart.
+
 ## 0.1.2
 
 Published as `franshub/fastmock:0.1.2` and `franshub/fastmock-operator:0.1.2` for `linux/amd64` and `linux/arm64`.

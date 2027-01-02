@@ -1,0 +1,73 @@
+suite: limits and trust of the admin listener
+templates:
+  - templates/configmap.yaml
+release:
+  name: fm
+  namespace: qa
+set:
+  admin.tokensSecret.name: fastmock-admin-tokens
+  storage.mode: memory
+tests:
+  - it: renders the defaults
+    asserts:
+      - notExists:
+          path: data.FASTMOCK_ADMIN_TRUSTED_PROXIES
+      - notExists:
+          path: data.FASTMOCK_CALLBACK_OPEN_BUILTIN_CIDRS
+      - notExists:
+          path: data.FASTMOCK_METRICS_NAMES
+      - notExists:
+          path: data.FASTMOCK_OIDC_BIND_IDENTITY
+      - equal:
+          path: data.FASTMOCK_TOKENS_MAX_ACTIVE
+          value: "5000"
+      - equal:
+          path: data.FASTMOCK_TOKENS_MAX_PER_HOUR
+          value: "500"
+  - it: renders every setting
+    set:
+      oidc:
+        issuer: https://idp.example.com/realms/qa
+        clientId: fastmock
+        clientSecret:
+          existingSecret: fastmock-oidc
+        redirectUrl: https://fastmock.example.com/__admin/auth/callback
+      adminLimits:
+        trustedProxies: [198.51.100.0/24, 203.0.113.7]
+        openBuiltinCidrs: [127.0.0.0/8]
+        metricsNames: true
+        oidcPairwiseSubjects: true
+        tokens:
+          maxPerCreator: 20
+    asserts:
+      - equal:
+          path: data.FASTMOCK_ADMIN_TRUSTED_PROXIES
+          value: 198.51.100.0/24,203.0.113.7
+      - equal:
+          path: data.FASTMOCK_CALLBACK_OPEN_BUILTIN_CIDRS
+          value: 127.0.0.0/8
+      - equal:
+          path: data.FASTMOCK_METRICS_NAMES
+          value: "true"
+      - equal:
+          path: data.FASTMOCK_OIDC_PAIRWISE_SUBJECTS
+          value: "true"
+      - equal:
+          path: data.FASTMOCK_TOKENS_MAX_PER_CREATOR
+          value: "20"
+      - equal:
+          path: data.FASTMOCK_TOKENS_MAX_PER_SPACE
+          value: "1000"
+  - it: turns the binding of user names off
+    set:
+      oidc:
+        issuer: https://idp.example.com/realms/qa
+        clientId: fastmock
+        clientSecret:
+          existingSecret: fastmock-oidc
+        redirectUrl: https://fastmock.example.com/__admin/auth/callback
+      adminLimits.oidcBindIdentity: false
+    asserts:
+      - equal:
+          path: data.FASTMOCK_OIDC_BIND_IDENTITY
+          value: "false"

@@ -36,9 +36,12 @@ buckets 1 ms, 2.5 ms, 5 ms, 10 ms, 25 ms, 50 ms, 100 ms, 250 ms, 500 ms, 1 s, 2.
 300 s; the two other distributions (`fastmock_journal_batch_size`, `fastmock_file_size_bytes`) are exported as
 summaries. A series appears after its first event.
 
-Label cardinality is bounded: `source` is `stubs` or a plugin name, `stub` is the stub name (or id when it has
-none), `rule` a chaos rule id, `method` a gRPC method from uploaded descriptors. Give stubs stable names, and
-avoid generating thousands of uniquely named stubs per run.
+The metrics need no token, so they carry no names that users choose: `source` is `stubs` or a plugin name. With
+`FASTMOCK_METRICS_NAMES=true` (chart value `adminLimits.metricsNames`) some metrics get one more label: `stub` is
+the stub name (or id when it has none), `rule` a chaos rule id, `method` a gRPC method from uploaded descriptors,
+`space` a space of the access file. They are marked with * below. Turn it on only when everybody who reaches the
+admin port may know these names. Then give stubs stable names, and avoid generating thousands of uniquely named
+stubs per run.
 
 ### Data plane
 
@@ -47,24 +50,24 @@ avoid generating thousands of uniquely named stubs per run.
 | `fastmock_requests_total` | counter | `source`, `matched` (`true`/`false`), `status_class` (`1xx`..`5xx`) | Requests answered on the data port, including plugin and gRPC traffic. |
 | `fastmock_request_duration_seconds` | histogram | `source` | Time from receiving the request to the response, including configured delays. |
 | `fastmock_unmatched_requests_total` | counter | `source` | Requests no stub matched (404, or gRPC `UNIMPLEMENTED`). |
-| `fastmock_stub_hits_total` | counter | `stub` | Matches per stub. |
-| `fastmock_stub_exhausted_total` | counter | `stub` | A stub was skipped because its `times` were used up. |
+| `fastmock_stub_hits_total` | counter | `stub`* | Matches of stubs. |
+| `fastmock_stub_exhausted_total` | counter | `stub`* | A stub was skipped because its `times` were used up. |
 | `fastmock_stubs_loaded` | gauge | | Stubs in this replica's matching cache. |
 | `fastmock_requests_rejected_total` | counter | `reason` (`body_too_large`, `busy`) | Requests refused with 413 or 503 before matching. |
 | `fastmock_stub_errors_total` | counter | | Stub evaluation failures (500). |
 | `fastmock_invalid_response_headers_total` | counter | | Rendered response headers that were not valid and were dropped. |
 | `fastmock_body_file_missing_total` | counter | | Responses whose `bodyFileName` was not found. |
 | `fastmock_faults_total` | counter | `fault` | Faults returned by stubs (`ConnectionReset`, `EmptyResponse`, `MalformedJson`, `RandomDataThenClose`, `MalformedResponseChunk`). |
-| `fastmock_chaos_injections_total` | counter | `rule` | Chaos rule firings. |
+| `fastmock_chaos_injections_total` | counter | `rule`* | Chaos rule firings. |
 | `fastmock_proxy_errors_total` | counter | | Proxy stubs and recording that could not reach the upstream (502). |
 | `fastmock_proxy_pass_through_blocked_total` | counter | | Proxy stubs not forwarded because `proxyPassThrough` is off. |
-| `fastmock_grpc_calls_total` | counter | `method` | gRPC calls per method. |
+| `fastmock_grpc_calls_total` | counter | `method`* | gRPC calls. |
 | `fastmock_grpc_stream_messages_total` | counter | `direction` (`in`, `out`), `kind` (`unary`, `server_streaming`, `client_streaming`, `bidi_streaming`) | gRPC messages received and sent. |
 | `fastmock_grpc_streams_active` | gauge | | gRPC calls sending their response. |
 | `fastmock_grpc_stream_limits_total` | counter | `limit` (`message_bytes`, `messages`, `stream_bytes`, `idle`, `duration`) | gRPC calls ended by a limit. |
 | `fastmock_grpc_reflection_calls_total` | counter | | gRPC server reflection streams. |
 | `fastmock_ws_connections` | gauge | | Open WebSocket sessions. |
-| `fastmock_ws_sessions_total` | counter | `stub` | WebSocket sessions started. |
+| `fastmock_ws_sessions_total` | counter | `stub`* | WebSocket sessions started. |
 | `fastmock_ws_messages_total` | counter | `direction` (`in`, `out`), `result` (`received`, `sent`, `template_error`) | WebSocket messages. |
 | `fastmock_ws_rejected_total` | counter | `reason` (`handshake`, `connections`, `invalid`, `upgrade`) | Refused WebSocket upgrades. |
 | `fastmock_tls_handshake_failures_total` | counter | | Failed or timed-out TLS handshakes on the data port (including rejected client certificates). |
@@ -124,8 +127,8 @@ Present only with `FASTMOCK_MAIL_ENABLED=true` ([Mail](../guide/mail.md)).
 | `fastmock_mail_webhook_events_dropped_total` | counter | `provider` | Delivery events not queued because one provider call reached 1000 webhook requests. |
 | `fastmock_mail_waits_total` | counter | `result` (`found`, `timeout`) | Finished `POST /__admin/mail/messages/wait` requests. |
 | `fastmock_mail_waits_active`, `fastmock_mail_streams_active` | gauge | | Waits and `GET /__admin/mail/stream` connections in progress on this replica. |
-| `fastmock_mail_messages` | gauge | `space` (`_global` for the global area) | Stored messages per area, refreshed every minute. PostgreSQL only; a cluster-wide value that every replica reports: aggregate it with `max`. |
-| `fastmock_mail_storage_bytes` | gauge | `space` | Raw size of the stored messages per area; like `fastmock_mail_messages`. |
+| `fastmock_mail_messages` | gauge | `space`* (`_global` for the global area) | Stored messages, refreshed every minute. PostgreSQL only; a cluster-wide value that every replica reports: aggregate it with `max`. |
+| `fastmock_mail_storage_bytes` | gauge | `space`* | Raw size of the stored messages; like `fastmock_mail_messages`. |
 | `fastmock_mail_events_reconnects_total` | counter | | Reconnections of this replica's Valkey subscription for mail events (PostgreSQL mode). |
 
 `POST /__admin/mail/verify` is counted in `fastmock_admin_verifications_total{kind="mail"}`.
@@ -154,9 +157,9 @@ Present only with `FASTMOCK_MAIL_ENABLED=true` ([Mail](../guide/mail.md)).
 | Metric | Type | Labels | Meaning |
 |---|---|---|---|
 | `fastmock_admin_changes_total` | counter | `action` | Audited changes (`stub.create`, `stub.import`, `scenario.set`, `reset`, ...). |
-| `fastmock_admin_auth_failures_total` | counter | `reason` (`token`, `expired`, `role`, `permission`, `origin`, `session`, `jwt`, `csrf`) | Rejected admin calls; `token` covers missing, unknown and revoked tokens, `expired` managed tokens past their expiry, `role` principals holding only global built-in roles that lack the permission (including non-admins on `/audit`, `/reset` and deleting all stubs), `permission` other principals that lack it and OIDC users without a binding, `origin` refused browser origins, `session` expired or unknown session cookies, `jwt` bearer JWTs and ID tokens that fail validation, `csrf` cookie-authenticated changes without `X-FastMock-Request`. |
+| `fastmock_admin_auth_failures_total` | counter | `reason` (`token`, `expired`, `role`, `permission`, `origin`, `session`, `jwt`, `csrf`, `identity`) | Rejected admin calls; `token` covers missing, unknown and revoked tokens, `expired` managed tokens past their expiry, `role` principals holding only global built-in roles that lack the permission (including non-admins on `/audit`, `/reset` and deleting all stubs), `permission` other principals that lack it and OIDC users without a binding, `origin` refused browser origins, `session` expired or unknown session cookies, `jwt` bearer JWTs and ID tokens that fail validation, `csrf` cookie-authenticated changes without `X-FastMock-Request`, `identity` user names that belong to another account of the provider. |
 | `fastmock_api_tokens_active` | gauge | | Active (not revoked, not expired) [managed tokens](access-control.md#managed-tokens), refreshed every minute and after each create or revoke. A cluster-wide count that every replica reports: aggregate it with `max`, not `sum`. |
-| `fastmock_oidc_logins_total` | counter | `result` (`success`, `no_binding`, `invalid_state`, `idp_error`, `token_error`, `unavailable`) | [OIDC sign-ins](access-control.md#oidc-sign-in-and-bearer-jwts) by outcome. |
+| `fastmock_oidc_logins_total` | counter | `result` (`success`, `no_binding`, `invalid_state`, `idp_error`, `token_error`, `identity_conflict`, `unavailable`) | [OIDC sign-ins](access-control.md#oidc-sign-in-and-bearer-jwts) by outcome. |
 | `fastmock_oidc_ready` | gauge | | 1 once the OIDC provider has been discovered, 0 while sign-in answers 503. |
 | `fastmock_admin_errors_total` | counter | | Admin calls that failed with 500. |
 | `fastmock_admin_verifications_total` | counter | `kind` (`count`, `sequence`, `mail`), `result` (`pass`, `fail`) | Verification requests. |
@@ -190,7 +193,7 @@ sum(rate(fastmock_unmatched_requests_total[10m])) / clamp_min(sum(rate(fastmock_
 # p95 latency per source, excluding nothing (configured delays are included)
 histogram_quantile(0.95, sum by (le, source) (rate(fastmock_request_duration_seconds_bucket[5m])))
 
-# stubs that are never hit in the last day (candidates for cleanup)
+# stubs that are never hit in the last day (candidates for cleanup; needs FASTMOCK_METRICS_NAMES=true)
 sum by (stub) (increase(fastmock_stub_hits_total[1d])) == 0
 
 # callback success ratio per source
@@ -218,7 +221,7 @@ max(fastmock_api_tokens_active)
 # captured mail per minute by source, and refused SMTP/IMAP/POP3 steps by reason
 sum by (source) (rate(fastmock_mail_messages_total[5m])) * 60
 sum by (reason) (increase(fastmock_mail_rejected_total[1h]))
-# stored mail per space (cluster-wide gauge)
+# stored mail per space (cluster-wide gauge; one value without FASTMOCK_METRICS_NAMES=true)
 max by (space) (fastmock_mail_messages)
 ```
 
@@ -250,7 +253,7 @@ panels:
 | Requests by source and match | `fastmock_requests_total` by `source`, `matched` |
 | Status classes | `fastmock_requests_total` by `status_class` |
 | Latency by source (p50, p95, p99) | `fastmock_request_duration_seconds` |
-| Top stubs | `topk(10, ...)` of `fastmock_stub_hits_total` |
+| Top stubs | `topk(10, ...)` of `fastmock_stub_hits_total`; one line for all stubs without `FASTMOCK_METRICS_NAMES=true`, like the panels by chaos rule and by space |
 | Callbacks by result | `fastmock_callbacks_total` by `source`, `result` |
 | Callback delivery time p95 | `fastmock_callback_duration_seconds` |
 | Messages, gRPC, proxy, recording | `fastmock_messages_total`, `fastmock_grpc_calls_total`, `fastmock_proxy_errors_total`, `fastmock_recorded_stubs_total` |

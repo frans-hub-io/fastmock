@@ -50,7 +50,7 @@ pub async fn backends(cfg: &Config, pg: Option<&PgStore>) -> anyhow::Result<Mail
             let store = Arc::new(
                 PgMailStore::new(pg.pool().clone()).with_max_mailboxes(limits.max_mailboxes),
             );
-            tokio::spawn(report_usage(Arc::downgrade(&store)));
+            tokio::spawn(report_usage(Arc::downgrade(&store), cfg.metrics_names));
             let client = valkey_client(
                 valkey_url,
                 options.valkey_username.as_deref(),
@@ -70,14 +70,22 @@ pub async fn backends(cfg: &Config, pg: Option<&PgStore>) -> anyhow::Result<Mail
 }
 
 /// Sets `fastmock_mail_messages` and `fastmock_mail_storage_bytes` per area every minute while the store
-/// lives. Every replica reports the same cluster-wide values.
-async fn report_usage(store: Weak<PgMailStore>) {
+/// lives, and their sums when metrics do not carry names. Every replica reports the same cluster-wide
+/// values.
+async fn report_usage(store: Weak<PgMailStore>, names: bool) {
     let mut labels: BTreeSet<String> = BTreeSet::new();
     loop {
         let Some(s) = store.upgrade() else {
             return;
         };
         match s.usage().await {
+            Ok(usage) if !names => {
+                let (messages, bytes) = usage.iter().fold((0.0, 0.0), |(m, b), u| {
+                    (m + u.messages as f64, b + u.bytes as f64)
+                });
+                metrics::gauge!("fastmock_mail_messages").set(messages);
+                metrics::gauge!("fastmock_mail_storage_bytes").set(bytes);
+            }
             Ok(usage) => {
                 let mut now = BTreeSet::new();
                 for u in usage {

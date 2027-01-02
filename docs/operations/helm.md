@@ -189,6 +189,9 @@ helm uninstall fastmock -n mocks
 | `admin.mcp.enabled` | `true` | `FASTMOCK_MCP_ENABLED`: the [MCP endpoint](../guide/mcp.md) `/mcp` on the admin port for coding agents. |
 | `access.roles`, `access.spaces`, `access.bindings` | `[]` | Custom roles, spaces and bindings, see [Access control](#access-control). |
 | `oidc.*` | off | SSO sign-in and bearer JWTs, see [OIDC sign-in](#oidc-sign-in). |
+| `adminLimits.trustedProxies` | `[]` | `FASTMOCK_ADMIN_TRUSTED_PROXIES`: addresses of the proxies in front of the admin port. |
+| `adminLimits.tokens.maxActive`, `.maxPerCreator`, `.maxPerSpace`, `.maxPerHour` | `5000`, `1000`, `1000`, `500` | `FASTMOCK_TOKENS_MAX_ACTIVE`, `_PER_CREATOR`, `_PER_SPACE`, `_PER_HOUR`: limits of [managed tokens](access-control.md#managed-tokens). |
+| `adminLimits.metricsNames` | `false` | `FASTMOCK_METRICS_NAMES`: names of stubs, spaces, chaos rules and gRPC methods as [metric labels](observability.md#metrics). |
 
 ### Storage
 
@@ -230,7 +233,8 @@ helm uninstall fastmock -n mocks
 | Key | Default | Variable |
 |---|---|---|
 | `callbacks.allowedHosts` | `[]` | `FASTMOCK_CALLBACK_ALLOWED_HOSTS` |
-| `callbacks.deniedCidrs` | `""` (server default) | `FASTMOCK_CALLBACK_DENIED_CIDRS` (a comma-separated string) |
+| `callbacks.deniedCidrs` | `""` | `FASTMOCK_CALLBACK_DENIED_CIDRS` (a comma-separated string): ranges closed besides the built-in ones |
+| `adminLimits.openBuiltinCidrs` | `[]` | `FASTMOCK_CALLBACK_OPEN_BUILTIN_CIDRS` |
 | `callbacks.workers` | `32` | `FASTMOCK_CALLBACK_WORKERS` |
 | `callbacks.timeout` | `10s` | `FASTMOCK_CALLBACK_TIMEOUT` |
 | `secrets.existingSecret` | `""` | Secret mounted at `/etc/fastmock/secrets` (`FASTMOCK_SECRETS_DIR`); each key is a secret for HMAC signatures and plugins. |
@@ -696,6 +700,7 @@ groups in `access.bindings`; without a binding a user cannot sign in.
 | `oidc.trustOutboundCA` | `false` | Trust the CA bundle of `outboundCA.configMap` for the provider connections (`FASTMOCK_OIDC_CA_FILE`). |
 | `oidc.session.ttl`, `oidc.session.idle` | `8h`, `1h` | `FASTMOCK_OIDC_SESSION_TTL`, `FASTMOCK_OIDC_SESSION_IDLE`. |
 | `oidc.allowedHosts` | `[]` | `FASTMOCK_OIDC_ALLOWED_HOSTS`: hosts besides the issuer's that discovery endpoints may use. |
+| `adminLimits.oidcBindIdentity`, `adminLimits.oidcPairwiseSubjects` | `true`, `false` | `FASTMOCK_OIDC_BIND_IDENTITY`, `FASTMOCK_OIDC_PAIRWISE_SUBJECTS`, see [user names belong to one account](access-control.md#user-names-belong-to-one-account). |
 
 ```yaml
 admin:

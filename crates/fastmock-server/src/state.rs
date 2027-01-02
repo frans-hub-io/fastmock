@@ -51,7 +51,7 @@ pub struct AppState {
     pub grpc_proxy: Arc<crate::grpc_proxy::GrpcProxy>,
     pub body_budget: Arc<tokio::sync::Semaphore>,
     pub journal_tx: tokio::sync::mpsc::Sender<fastmock_core::JournalEntry>,
-    pub scans: Arc<tokio::sync::Semaphore>,
+    pub scans: Arc<crate::scan_limit::ScanLimiter>,
     pub tokens: Arc<crate::tokens::TokenService>,
     pub oidc: Option<Arc<crate::oidc::Oidc>>,
     /// The mail module; `None` unless `FASTMOCK_MAIL_ENABLED=true`.

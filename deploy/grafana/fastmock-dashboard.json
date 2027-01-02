@@ -324,6 +324,7 @@
       "id": 10,
       "type": "timeseries",
       "title": "Top stubs",
+      "description": "One line for all stubs unless the server runs with FASTMOCK_METRICS_NAMES=true.",
       "gridPos": {
         "x": 12,
         "y": 12,
@@ -487,6 +488,7 @@
       "id": 14,
       "type": "timeseries",
       "title": "Chaos and faults",
+      "description": "One line for all chaos rules unless the server runs with FASTMOCK_METRICS_NAMES=true.",
       "gridPos": {
         "x": 12,
         "y": 28,
@@ -936,6 +938,7 @@
       "id": 26,
       "type": "timeseries",
       "title": "Stored mail by space",
+      "description": "One line for all spaces unless the server runs with FASTMOCK_METRICS_NAMES=true.",
       "gridPos": {
         "x": 0,
         "y": 72,
@@ -973,6 +976,7 @@
       "id": 27,
       "type": "timeseries",
       "title": "Mail storage by space",
+      "description": "One line for all spaces unless the server runs with FASTMOCK_METRICS_NAMES=true.",
       "gridPos": {
         "x": 12,
         "y": 72,

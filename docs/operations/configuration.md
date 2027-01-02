@@ -90,6 +90,11 @@ shows host, port, database, SSL mode, Valkey address and ACL user only.
 | `FASTMOCK_ACCESS_FILE` | path | none | YAML file with custom roles, spaces and bindings, read once at start-up; an invalid file stops the server with a message naming the entry. See [Access control](access-control.md). |
 | `FASTMOCK_TOKENS_MAX_DAYS` | integer | `365` | Longest lifetime of a [managed token](access-control.md#managed-tokens) in days, 1 to 3650. `expiresInDays` above it is rejected; tokens without `expiresInDays` get 90 days (or this value when it is lower). |
 | `FASTMOCK_AUTH_DISABLED` | boolean | `false` | Turns admin authentication off: every caller becomes `anonymous` with the `admin` role and the same-origin exception for browsers is disabled. For a developer laptop only; the server logs a warning at start-up. [Managed tokens](access-control.md#managed-tokens) cannot be created or revoked in this mode. The operator refuses this variable in `MockServer.spec.env`. |
+| `FASTMOCK_TOKENS_MAX_ACTIVE` | integer | `5000` | Active managed tokens in total, 1 to 10000; `POST /tokens` answers `409` above it, and also above the next two limits. |
+| `FASTMOCK_TOKENS_MAX_PER_CREATOR` | integer | `1000` | Active managed tokens of one creator, 1 to 10000. Tokens created by a managed token count for the creator of the first token in the chain. |
+| `FASTMOCK_TOKENS_MAX_PER_SPACE` | integer | `1000` | Active managed tokens that name one space, 1 to 10000. |
+| `FASTMOCK_TOKENS_MAX_PER_HOUR` | integer | `500` | Managed tokens one creator may create within an hour, 1 to 10000; `POST /tokens` answers `429` above it. |
+| `FASTMOCK_ADMIN_TRUSTED_PROXIES` | list | none | Addresses and ranges of the proxies in front of the admin port whose `X-Forwarded-For` names the client, for example `198.51.100.0/24`. Used to share the sign-in turns between clients; without it, clients behind one proxy count as one client with a larger share. |
 | `FASTMOCK_ADMIN_ALLOWED_ORIGINS` | list | none | Browser origins (exact `scheme://host[:port]`) allowed to call the admin port, for example `https://fastmock-admin.example.com`. Requests without an `Origin` header (curl, test clients) are not affected. A request whose `Origin` equals `http(s)://` plus its own `Host` header is also accepted while authentication is enabled. Anything else gets `403 {"error":"forbidden","details":["origin not allowed"]}` with an access file or OIDC, `403 {"error":"origin not allowed","details":[]}` with static tokens only. |
 
 | Variable | Type | Default | Effect |
@@ -118,6 +123,8 @@ start-up error, and so is combining it with `FASTMOCK_AUTH_DISABLED=true`. See
 | `FASTMOCK_OIDC_REDIRECT_URL` | URL | none | Public admin URL plus `/__admin/auth/callback`, no query (required). https except on localhost. |
 | `FASTMOCK_OIDC_SCOPES` | list | `openid profile email` | Space- or comma-separated scopes; must include `openid`. |
 | `FASTMOCK_OIDC_USERNAME_CLAIM` | string | `preferred_username` | Claim with the user name for `user:` bindings; a dotted path reaches into objects. API JWTs without it use `sub`. `sub` (or `oid` with Entra ID) is recommended ([choosing the username claim](access-control.md#choosing-the-username-claim)); with `email`, sign-in requires `email_verified: true`. |
+| `FASTMOCK_OIDC_BIND_IDENTITY` | boolean | `true` | A user name belongs to the `sub` that used it first; another `sub` with the same name is refused until the name is [released](access-control.md#user-names-belong-to-one-account). `false` compares names only, for providers whose `sub` is not stable. |
+| `FASTMOCK_OIDC_PAIRWISE_SUBJECTS` | boolean | `false` | The provider gives every client its own `sub` for a user: remember one `sub` for the sign-in and one for the bearer JWTs of each name. |
 | `FASTMOCK_OIDC_GROUPS_CLAIM` | string | `groups` | Claim with the groups for `group:` bindings (array of strings or one string); a dotted path such as `realm_access.roles` reaches into objects. Falls back to userinfo at sign-in when the ID token lacks it. |
 | `FASTMOCK_OIDC_API_AUDIENCE` | string | none | Accept JWTs of the provider with this `aud` as bearer tokens on the admin API; unset, bearer JWTs are off. Set but empty (unlike other strings, see [Value formats](#value-formats)) or equal to the client id, it stops the start; tokens with a `nonce` claim (ID tokens) and tokens larger than 64 KiB are rejected. |
 | `FASTMOCK_OIDC_CA_FILE` | path | none | PEM bundle of extra trusted roots for the provider connections (discovery, JWKS, token, userinfo). |
@@ -151,9 +158,9 @@ ingress (see [Helm: TLS](helm.md#tls-and-mtls)).
 | `FASTMOCK_HTTP2_MAX_CONCURRENT_STREAMS` | integer | `200` | Concurrent HTTP/2 streams (requests, gRPC calls) per client connection on the data port, 1 to 10,000. |
 | `FASTMOCK_SHUTDOWN_DELAY` | duration | `5s` | After SIGTERM or Ctrl-C: `/readyz` starts returning 503 at once, the listeners stay open for this long so load balancers can stop sending traffic, then open connections get up to 20 seconds to finish. |
 | `FASTMOCK_RECORDING_MAX_STUBS` | integer | `1000` | Number of stubs one recording session may create; further new exchanges are proxied but not stored (`fastmock_recording_skipped_total{reason="limit"}`). |
-| `FASTMOCK_JOURNAL_SCAN_TIMEOUT` | duration | `10s` | Deadline of one journal scan (`POST /__admin/requests/find`, `/requests/remove`, `/verify`, `/verify/sequence`, `/requests/count`, `/requests/near-misses`). A scan that runs longer is stopped and answers `503`. Scans run on the blocking thread pool, never on the request-handling threads, and stop as soon as the client disconnects. |
+| `FASTMOCK_JOURNAL_SCAN_TIMEOUT` | duration | `10s` | Deadline of one journal scan (`POST /__admin/requests/find`, `/requests/remove`, `/verify`, `/verify/sequence`, `/requests/count`, `/requests/near-misses`, `/recordings/snapshot`). A scan that runs longer is stopped and answers `503`. Scans run on the blocking thread pool, never on the request-handling threads, and stop as soon as the client disconnects. |
 | `FASTMOCK_JOURNAL_SCAN_MAX_WORK` | integer | `4294967296` | Work budget of one scan: the sum, over scanned journal entries, of the entry size in bytes (body, path, query and headers plus 64) times the weight of the pattern (number of matchers plus 1 per KiB of pattern JSON). A scan that would exceed it stops and answers `422`. |
-| `FASTMOCK_JOURNAL_SCAN_CONCURRENCY` | integer | `2` | Scans that run at the same time per replica (minimum 1). A scan that does not get a slot within 5 seconds answers `503`. |
+| `FASTMOCK_JOURNAL_SCAN_CONCURRENCY` | integer | `2` | Scans that run at the same time per replica (minimum 1). One caller, and one space, holds at most half of them (at least one), so that it does not hold up the others. A scan that does not get a slot within 5 seconds answers `503`. |
 | `FASTMOCK_UNMATCHED_DETAILS` | boolean | `false` | Adds `nearMisses` (the three closest stubs and why they did not match) to the 404 body of unmatched data-plane requests. Off by default because it reveals stub definitions to callers of the data port; the same information is always available to viewers through `POST /__admin/requests/near-misses`. |
 
 ## gRPC
@@ -180,14 +187,16 @@ ingress (see [Helm: TLS](helm.md#tls-and-mtls)).
 | `FASTMOCK_JOURNAL_MAX_BODY_BYTES` | bytes | `65536` | Request and response bodies are stored up to this size and marked `…[truncated N bytes]` beyond it. Also limits the bodies shown by `GET /__admin/callbacks`. |
 | `FASTMOCK_JOURNAL_QUEUE` | integer | `2048` | Entries waiting to be written. The journal is written in the background after the response; when the queue is full, entries are dropped and counted in `fastmock_journal_dropped_total`. |
 | `FASTMOCK_REDACT_HEADERS` | list | see below | Header names (case-insensitive) whose values are masked as `***` (an `Authorization`-style scheme such as `Bearer` is kept). Replaces the default list. |
-| `FASTMOCK_REDACT_JSON_KEYS` | list | see below | Field names masked in JSON, form, XML and multipart bodies and in query strings. Matching ignores case, `-` and `_`. Replaces the default list. |
+| `FASTMOCK_REDACT_JSON_KEYS` | list | see below | Field names masked in JSON, form, XML and multipart bodies, in query strings and in URLs. Each part of a nested name counts (`user[password]`, `user.password`). Matching ignores case, `-` and `_`. Replaces the default list. |
 
 Default `FASTMOCK_REDACT_HEADERS`: `authorization`, `proxy-authorization`, `cookie`, `set-cookie`, `x-api-key`,
 `apikey`, `api-key`, `x-auth-token`, `x-callback-token`, `x-goog-signature`, `x-signature`, `x-hub-signature`,
 `x-hub-signature-256`, `sha2-signature`, `ocp-apim-subscription-key`, `x-amz-security-token`,
-`x-fastmock-signature`. In addition, any header whose name contains one of the words `sig`, `signature`, `hmac`,
-`token`, `secret`, `password`, `apikey`, `key`, `credential(s)` (split on `-` and `_`), or ends with `signature` or
-`token`, is always masked.
+`x-fastmock-signature`. In addition, these headers are always masked, in any spelling: names that contain `token`
+(except `RateLimit-*` and `X-RateLimit-*`), `secret`, `password`, `passwd`, `passphrase`, `signature`, `hmac`,
+`credential`, `authorization`, `apikey`, `accesskey`, `privatekey`, `secretkey` or `authkey`, names with the word
+`key`, `keys`, `sig` or `pwd` (split on `-`, `_` and `.`), and `X-` followed by a name of
+`FASTMOCK_REDACT_JSON_KEYS`.
 
 Default `FASTMOCK_REDACT_JSON_KEYS`: `password`, `passwd`, `secret`, `token`, `access_token`, `refresh_token`,
 `id_token`, `client_secret`, `otp`, `apikey`, `api_key`, `authorization`, `auth`, `pin`, `cvv`, `sig`,
@@ -206,17 +215,18 @@ always see the original request. See [Security: redaction](security.md#redaction
 | `FASTMOCK_CALLBACK_TIMEOUT` | duration | `10s` | Timeout of one delivery attempt (connect timeout is the smaller of this and 5 s). A claimed callback is leased for twice this value plus 5 s; if a replica stops during delivery, another replica retries after the lease expires. Proxy stubs and recording use the same client with a 30-second request timeout. |
 | `FASTMOCK_CALLBACK_RETENTION` | duration | `24h` | Delivered and failed callbacks older than this are deleted. Pending callbacks are kept. |
 | `FASTMOCK_CALLBACK_ALLOWED_HOSTS` | list | none (any host) | Host allow-list for callbacks, proxy stubs, recording, contract tests and mail provider webhooks: exact names (`hooks.example.com`) or suffixes (`*.svc.cluster.local`, which matches `a.svc.cluster.local` but not `svc.cluster.local`). A callback whose host comes from a template may reach private, loopback and link-local addresses only when its host is in this list ([Callbacks](../guide/callbacks.md#callback-urls-from-the-request)). Spaces can narrow egress further with an [egress list](access-control.md#egress-lists). |
-| `FASTMOCK_CALLBACK_DENIED_CIDRS` | list | see below | Address ranges that callbacks, proxy stubs and recording never connect to. Checked on literal IPs in the URL and on every address the host name resolves to. Replaces the default list. |
+| `FASTMOCK_CALLBACK_DENIED_CIDRS` | list | none | Address ranges that callbacks, proxy stubs, recording and contract tests never connect to, in addition to the built-in ranges below. Checked on literal IPs in the URL and on every address the host name resolves to. |
+| `FASTMOCK_CALLBACK_OPEN_BUILTIN_CIDRS` | list | none | Addresses or ranges that the built-in ranges do not close, for example `127.0.0.0/8,::1/128` on a developer machine. Ranges in `FASTMOCK_CALLBACK_DENIED_CIDRS` stay closed. |
 | `FASTMOCK_OUTBOUND_CA_FILE` | path | unset | PEM bundle of extra CA certificates trusted for outgoing HTTPS (callbacks, proxy stubs, recording, contract tests, gRPC upstreams), in addition to the built-in public roots. Startup fails if the file is missing or holds no certificate. |
 | `FASTMOCK_STUB_SECRETS` | list | none | Names of secrets that stubs may reference in `callbacks[].hmac.secretRef`. Any other name fails the callback with `secret ... is not configured`. The access file can bind them to spaces with `stubSecrets` ([Spaces](access-control.md#spaces)). Plugins have their own secrets and are not limited by this list. These secrets can never be sent by contract tests. |
 | `FASTMOCK_CONTRACT_SECRETS` | list | none | Secrets that contract tests may send in `secretHeaders`, each bound to the targets that may receive it: `name=target1\|target2`, for example `petstore-token=https://petstore.example.com\|*.petstore.example.com:8443`. A target is a host (an exact name or IP address, or `*.suffix` for subdomains), optionally with `:port` and a scheme (`https://host` means port 443); a target without them matches any scheme or port. A name may not also appear in `FASTMOCK_STUB_SECRETS`; a malformed entry is a start-up error. Starting a run with `secretHeaders` needs the global permission `contracts:secrets` (the `admin` role bound globally). See [Contract testing: secrets](../guide/contract-testing.md#secrets-and-redaction). |
 
-Default `FASTMOCK_CALLBACK_DENIED_CIDRS`: `127.0.0.0/8`, `::1/128`, `::/128`, `::ffff:127.0.0.0/104`,
+Built-in ranges, always closed unless `FASTMOCK_CALLBACK_OPEN_BUILTIN_CIDRS` opens them: `127.0.0.0/8`, `::1/128`, `::/128`, `::ffff:127.0.0.0/104`,
 `::ffff:169.254.0.0/112`, `::ffff:0.0.0.0/104`, `169.254.0.0/16`, `fe80::/10`, `fd00:ec2::254/128`,
 `fd20:ce::254/128`, `100.100.100.200/32`, `168.63.129.16/32`, `192.0.0.192/32`, `0.0.0.0/8`, `224.0.0.0/4`,
-`ff00::/8` (loopback, link-local and other cloud metadata and host endpoints, unspecified and multicast).
-Unspecified and multicast addresses are refused even if you replace the list, and IPv4 addresses embedded in IPv6
-(IPv4-mapped, IPv4-translated `::ffff:0:0/96`, NAT64 `64:ff9b::/96`, 6to4 `2002::/16`, IPv4-compatible) are
+`ff00::/8`, `::/96`, `::ffff:0:0:0/96`, `fec0::/10` (loopback, link-local and other cloud metadata and host endpoints, unspecified and multicast).
+Unspecified and multicast addresses cannot be opened, and IPv4 addresses embedded in IPv6
+(IPv4-mapped, IPv4-translated, NAT64 `64:ff9b::/96`, 6to4 `2002::/16`, IPv4-compatible) are
 checked as IPv4. Private ranges such as `10.0.0.0/8` are allowed by default because callbacks usually go to
 services in the same cluster; use `FASTMOCK_CALLBACK_ALLOWED_HOSTS` to narrow them.
 
@@ -380,6 +390,7 @@ Each plugin is mounted on the data port under `/<name>` and may add admin routes
 | Variable | Type | Default | Effect |
 |---|---|---|---|
 | `FASTMOCK_LOG_FORMAT` | `json` \| `text` | `json` | Log format on stdout. |
+| `FASTMOCK_METRICS_NAMES` | boolean | `false` | `GET /metrics` carries the names of stubs, spaces, chaos rules and gRPC methods as labels ([Observability](observability.md#metrics)). |
 | `RUST_LOG` | filter | `info,sqlx=warn,hyper=warn,h2=warn,reqwest=warn,opentelemetry=warn` | Log levels per module, for example `info,fastmock_server::outbox=debug`. Audit records use the target `audit`. |
 | `OTEL_EXPORTER_OTLP_ENDPOINT` | URL | none | Enables OpenTelemetry export of traces and logs over OTLP/HTTP (protobuf), for example `http://otel-collector:4318`. Without an endpoint nothing is exported. |
 | `OTEL_EXPORTER_OTLP_TRACES_ENDPOINT`, `OTEL_EXPORTER_OTLP_LOGS_ENDPOINT` | URL | none | Per-signal endpoints; setting either also enables export. |

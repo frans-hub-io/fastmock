@@ -184,7 +184,12 @@ pub struct Config {
     pub callback_timeout: Duration,
     pub callback_poll: Duration,
     pub callback_allowed_hosts: Vec<String>,
+    /// Ranges callbacks never reach (`FASTMOCK_CALLBACK_DENIED_CIDRS`), besides the built-in ones.
     pub callback_denied_cidrs: Vec<IpNet>,
+    /// The ranges closed by default ([`DEFAULT_DENIED_CIDRS`]).
+    pub callback_builtin_cidrs: Vec<IpNet>,
+    /// Addresses that the built-in ranges do not close (`FASTMOCK_CALLBACK_OPEN_BUILTIN_CIDRS`).
+    pub callback_open_cidrs: Vec<IpNet>,
     pub outbound_ca_file: Option<PathBuf>,
     pub callback_retention: Duration,
     pub plugins: Option<Vec<String>>,
@@ -214,6 +219,13 @@ pub struct Config {
     pub journal_scan_concurrency: usize,
     /// Longest lifetime of a managed token, in days (`FASTMOCK_TOKENS_MAX_DAYS`).
     pub tokens_max_days: u32,
+    /// How many managed tokens there may be, and how fast they may be created (`FASTMOCK_TOKENS_MAX_*`).
+    pub token_limits: fastmock_core::TokenLimits,
+    /// Reverse proxies in front of the admin port whose `X-Forwarded-For` is believed
+    /// (`FASTMOCK_ADMIN_TRUSTED_PROXIES`).
+    pub admin_trusted_proxies: franshub_http::TrustedProxies,
+    /// Metrics carry the names of stubs, spaces, chaos rules and gRPC methods (`FASTMOCK_METRICS_NAMES`).
+    pub metrics_names: bool,
     /// How long a replica trusts its cached view of a managed token; revocation takes effect within it.
     pub token_cache_ttl: Duration,
     /// OIDC sign-in and bearer JWTs (`FASTMOCK_OIDC_*`); off when `None`.
@@ -498,7 +510,7 @@ pub enum LogFormat {
 pub const DEFAULT_REDACT_HEADERS: &str = "authorization,proxy-authorization,cookie,set-cookie,x-api-key,apikey,api-key,x-auth-token,x-callback-token,x-goog-signature,x-signature,x-hub-signature,x-hub-signature-256,sha2-signature,ocp-apim-subscription-key,x-amz-security-token,x-fastmock-signature";
 pub const DEFAULT_REDACT_KEYS: &str = "password,passwd,secret,token,access_token,refresh_token,id_token,client_secret,otp,apikey,api_key,authorization,auth,pin,cvv,sig,signature,key,private_key,session";
 pub const DEFAULT_JOURNAL_SCAN_MAX_WORK: u64 = 4 * 1024 * 1024 * 1024;
-pub const DEFAULT_DENIED_CIDRS: &str = "127.0.0.0/8,::1/128,::/128,::ffff:127.0.0.0/104,::ffff:169.254.0.0/112,::ffff:0.0.0.0/104,169.254.0.0/16,fe80::/10,fd00:ec2::254/128,fd20:ce::254/128,100.100.100.200/32,168.63.129.16/32,192.0.0.192/32,0.0.0.0/8,224.0.0.0/4,ff00::/8";
+pub const DEFAULT_DENIED_CIDRS: &str = "127.0.0.0/8,::1/128,::/128,::ffff:127.0.0.0/104,::ffff:169.254.0.0/112,::ffff:0.0.0.0/104,169.254.0.0/16,fe80::/10,fd00:ec2::254/128,fd20:ce::254/128,100.100.100.200/32,168.63.129.16/32,192.0.0.192/32,0.0.0.0/8,224.0.0.0/4,ff00::/8,::/96,::ffff:0:0:0/96,fec0::/10";
 
 pub fn with_password(url: &str, password: Option<String>, what: &str) -> anyhow::Result<String> {
     let Some(pw) = password else {
@@ -567,6 +579,53 @@ fn kafka_topic_creation() -> anyhow::Result<Option<fastmock_kafka::TopicCreation
         partitions,
         replication,
     }))
+}
+
+/// A list of address ranges; a single address counts as its own range.
+fn cidrs(env: &dyn Fn(&str) -> Option<String>, name: &str) -> anyhow::Result<Vec<IpNet>> {
+    list(&env(name).unwrap_or_default())
+        .iter()
+        .map(|c| {
+            c.parse::<IpNet>()
+                .or_else(|e| {
+                    c.parse::<std::net::IpAddr>()
+                        .map(IpNet::from)
+                        .map_err(|_| e)
+                })
+                .with_context(|| format!("FASTMOCK_{name}: {c}"))
+        })
+        .collect()
+}
+
+pub fn builtin_denied_cidrs() -> Vec<IpNet> {
+    DEFAULT_DENIED_CIDRS
+        .split(',')
+        .map(|c| c.parse().expect("the built-in ranges are valid"))
+        .collect()
+}
+
+/// The most managed tokens any setting may allow: lists and checks read all of them.
+const MAX_TOKENS: u32 = 10_000;
+
+fn token_limits(
+    env: &dyn Fn(&str) -> Option<String>,
+) -> anyhow::Result<fastmock_core::TokenLimits> {
+    let number = |name: &str, default: u32| -> anyhow::Result<u32> {
+        let Some(v) = env(name) else {
+            return Ok(default);
+        };
+        match v.trim().parse() {
+            Ok(n) if (1..=MAX_TOKENS).contains(&n) => Ok(n),
+            _ => bail!("FASTMOCK_{name} must be between 1 and {MAX_TOKENS}, got {v}"),
+        }
+    };
+    let d = fastmock_core::TokenLimits::default();
+    Ok(fastmock_core::TokenLimits {
+        active: number("TOKENS_MAX_ACTIVE", d.active)?,
+        per_creator: number("TOKENS_MAX_PER_CREATOR", d.per_creator)?,
+        per_space: number("TOKENS_MAX_PER_SPACE", d.per_space)?,
+        per_hour: number("TOKENS_MAX_PER_HOUR", d.per_hour)?,
+    })
 }
 
 fn bool_env(name: &str, default: bool) -> anyhow::Result<bool> {
@@ -752,6 +811,8 @@ impl Config {
             callback_poll: Duration::from_millis(50),
             callback_allowed_hosts: vec![],
             callback_denied_cidrs: vec!["169.254.0.0/16".parse().unwrap()],
+            callback_builtin_cidrs: vec![],
+            callback_open_cidrs: vec![],
             outbound_ca_file: None,
             callback_retention: Duration::from_secs(3600),
             plugins: None,
@@ -779,6 +840,9 @@ impl Config {
             journal_scan_max_work: DEFAULT_JOURNAL_SCAN_MAX_WORK,
             journal_scan_concurrency: 2,
             tokens_max_days: 365,
+            token_limits: fastmock_core::TokenLimits::default(),
+            admin_trusted_proxies: Default::default(),
+            metrics_names: false,
             token_cache_ttl: TOKEN_CACHE_TTL,
             oidc: None,
             mail: None,
@@ -820,14 +884,6 @@ impl Config {
             }
             other => bail!("FASTMOCK_STORAGE must be memory or postgres, got {other}"),
         };
-        let denied =
-            list(&env("CALLBACK_DENIED_CIDRS").unwrap_or_else(|| DEFAULT_DENIED_CIDRS.into()))
-                .iter()
-                .map(|c| {
-                    c.parse::<IpNet>()
-                        .with_context(|| format!("FASTMOCK_CALLBACK_DENIED_CIDRS: {c}"))
-                })
-                .collect::<anyhow::Result<Vec<_>>>()?;
         let kafka_schema_registry = env("KAFKA_SCHEMA_REGISTRY_URL");
         let (kafka_security, kafka_schema_registry_options) =
             parse_kafka_security(&env, kafka_schema_registry.as_deref())?;
@@ -867,7 +923,9 @@ impl Config {
             callback_allowed_hosts: env("CALLBACK_ALLOWED_HOSTS")
                 .map(|v| list(&v))
                 .unwrap_or_default(),
-            callback_denied_cidrs: denied,
+            callback_denied_cidrs: cidrs(&env, "CALLBACK_DENIED_CIDRS")?,
+            callback_builtin_cidrs: builtin_denied_cidrs(),
+            callback_open_cidrs: cidrs(&env, "CALLBACK_OPEN_BUILTIN_CIDRS")?,
             outbound_ca_file: env("OUTBOUND_CA_FILE").map(PathBuf::from),
             callback_retention: dur("CALLBACK_RETENTION", "24h")?,
             plugins: env("PLUGINS").map(|v| list(&v)),
@@ -922,6 +980,12 @@ impl Config {
                 .max(1),
             journal_scan_concurrency: parse("JOURNAL_SCAN_CONCURRENCY", 2usize)?.max(1),
             tokens_max_days: parse_tokens_max_days(env("TOKENS_MAX_DAYS").as_deref())?,
+            token_limits: token_limits(&env)?,
+            admin_trusted_proxies: env("ADMIN_TRUSTED_PROXIES")
+                .unwrap_or_default()
+                .parse()
+                .context("FASTMOCK_ADMIN_TRUSTED_PROXIES")?,
+            metrics_names: bool_env("METRICS_NAMES", false)?,
             token_cache_ttl: TOKEN_CACHE_TTL,
             oidc: crate::oidc::settings::from_env(&oidc_env)?,
             mail: None,
@@ -1124,6 +1188,31 @@ mod tests {
                 e.contains("FASTMOCK_TOKENS_MAX_DAYS") && e.contains(want),
                 "{v}: {e}"
             );
+        }
+    }
+
+    #[test]
+    fn cidrs_take_ranges_and_addresses() {
+        let set = |v: &'static str| move |_: &str| Some(v.to_string());
+        let got = cidrs(&set("10.0.0.0/8, 192.0.2.7,::1"), "X").unwrap();
+        let text: Vec<String> = got.iter().map(ToString::to_string).collect();
+        assert_eq!(text, ["10.0.0.0/8", "192.0.2.7/32", "::1/128"]);
+        assert!(cidrs(&|_| None, "X").unwrap().is_empty());
+        let e = cidrs(&set("10.0.0.0/33"), "CALLBACK_DENIED_CIDRS").unwrap_err();
+        assert!(e.to_string().contains("FASTMOCK_CALLBACK_DENIED_CIDRS"));
+        assert!(!builtin_denied_cidrs().is_empty());
+    }
+
+    #[test]
+    fn token_limits_are_validated() {
+        let d = fastmock_core::TokenLimits::default();
+        assert_eq!(token_limits(&|_| None).unwrap(), d);
+        let one = |k: &str| (k == "TOKENS_MAX_PER_SPACE").then(|| " 7 ".to_string());
+        assert_eq!(token_limits(&one).unwrap().per_space, 7);
+        for bad in ["0", "10001", "-1", "many"] {
+            let e = token_limits(&|k| (k == "TOKENS_MAX_PER_HOUR").then(|| bad.to_string()));
+            let e = e.unwrap_err().to_string();
+            assert!(e.contains("FASTMOCK_TOKENS_MAX_PER_HOUR"), "{e}");
         }
     }
 

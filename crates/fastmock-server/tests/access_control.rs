@@ -196,7 +196,10 @@ fn old_required(method: &str, path: &str) -> (u8, u8) {
     if path == "/__admin/tokens/self" {
         return (0, 0);
     }
-    if path.starts_with("/__admin/tokens") || path == "/__admin/access" {
+    if path.starts_with("/__admin/tokens")
+        || path == "/__admin/access"
+        || path.starts_with("/__admin/users/")
+    {
         return (2, 2);
     }
     let middleware = if method == "GET"

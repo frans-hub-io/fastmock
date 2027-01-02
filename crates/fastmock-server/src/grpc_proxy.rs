@@ -25,7 +25,7 @@ use fastmock_core::grpc_model::{
     MAX_GRPC_MESSAGES, MAX_GRPC_RULE_MESSAGES, MAX_GRPC_RULES, code_name,
 };
 use fastmock_core::outbound::blocked_outbound_header;
-use fastmock_core::{BodyMatcher, ProxyDef, RequestPattern, ResponseDef, StringMatcher, Stub};
+use fastmock_core::{ProxyDef, RequestPattern, ResponseDef, Stub};
 use http_body_util::StreamBody;
 use http_body_util::combinators::BoxBody;
 use hyper::body::Frame;
@@ -1208,16 +1208,6 @@ fn message(v: &Value) -> GrpcMessage {
     }
 }
 
-fn json_matcher(redactor: &crate::redact::Redactor, v: &Value) -> BodyMatcher {
-    let mut v = v.clone();
-    let had_secrets = redactor.strip_sensitive(&mut v);
-    BodyMatcher {
-        equal_to_json: Some(v),
-        ignore_extra_elements: had_secrets,
-        ..Default::default()
-    }
-}
-
 /// The stub that replays a recorded call.
 fn recorded_stub(
     redactor: &crate::redact::Redactor,
@@ -1240,15 +1230,8 @@ fn recorded_stub(
             .get(n.as_str())
             .and_then(|v| v.to_str().ok())
         {
-            let sensitive = redactor.sensitive_header(&n);
-            req.headers.insert(
-                n,
-                StringMatcher {
-                    equal_to: (!sensitive).then(|| v.to_string()),
-                    matches: sensitive.then(|| ".+".to_string()),
-                    ..Default::default()
-                },
-            );
+            let m = redactor.recorded_value(redactor.sensitive_header(&n), v);
+            req.headers.insert(n, m);
         }
     }
     let ins: Vec<&Value> = r
@@ -1268,12 +1251,12 @@ fn recorded_stub(
     match r.kind {
         Kind::Unary | Kind::ServerStreaming => {
             if let Some(v) = ins.first() {
-                req.body.push(json_matcher(redactor, v));
+                req.body.push(redactor.recorded_json((*v).clone()));
             }
         }
         Kind::ClientStreaming => {
             let all = Value::Array(ins.iter().map(|v| (*v).clone()).collect());
-            req.body.push(json_matcher(redactor, &all));
+            req.body.push(redactor.recorded_json(all));
         }
         Kind::Bidi => {}
     }
@@ -1324,7 +1307,7 @@ fn recorded_stub(
             for (incoming, v) in &r.transcript.events {
                 if *incoming {
                     seen_in = true;
-                    let m = json_matcher(redactor, v);
+                    let m = redactor.recorded_json(v.clone());
                     current = if rules.iter().any(|x| x.matcher.first() == Some(&m)) {
                         None
                     } else {

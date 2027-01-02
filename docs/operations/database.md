@@ -74,7 +74,7 @@ To keep DDL rights away from the server, or to migrate once per release instead 
    not applied; run fastmock migrate from this version before starting it with FASTMOCK_DATABASE_MIGRATE=skip`.
    The server user then needs only `USAGE` on the schema and `SELECT`, `INSERT`, `UPDATE`, `DELETE` on its tables
    ([What is stored where](#what-is-stored-where)). When you grant rights per table rather than with
-   `ALTER DEFAULT PRIVILEGES`, grant them on every table a new release adds, for example `fm_api_tokens` with
+   `ALTER DEFAULT PRIVILEGES`, grant them on every table a new release adds, for example `fm_api_tokens` and `fm_oidc_identities` with
    access control ([upgrade notes](access-control.md#upgrade-notes)); otherwise the feature that uses it answers
    `503`. The mail migrations below add four tables and a sequence.
 

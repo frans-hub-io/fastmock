@@ -762,7 +762,11 @@ pub async fn handle(app: &AppState, parts: Parts, body: Body) -> Response {
         r.extensions_mut().insert(Unmatched);
         return r;
     };
-    metrics::counter!("fastmock_grpc_calls_total", "method" => path.clone()).increment(1);
+    metrics::counter!(
+        "fastmock_grpc_calls_total",
+        app.engine.metric_label("method", &path)
+    )
+    .increment(1);
     let kind = Kind::of(&method);
     log.with(|r| r.kind = Some(kind));
     call(

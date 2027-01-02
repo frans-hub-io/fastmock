@@ -1393,7 +1393,7 @@ once; a further one answers `429`.
 | `fastmock_mail_webhook_events_dropped_total` | counter | `provider` | Delivery events not queued because a provider call reached 1000 webhook requests. |
 | `fastmock_mail_waits_total` | counter | `result` (`found`, `timeout`) | Finished waits. |
 | `fastmock_mail_waits_active`, `fastmock_mail_streams_active` | gauge | | Waits and event streams in progress. |
-| `fastmock_mail_messages`, `fastmock_mail_storage_bytes` | gauge | `space` | Stored messages and their raw size per area (PostgreSQL only; cluster-wide, aggregate with `max`). |
+| `fastmock_mail_messages`, `fastmock_mail_storage_bytes` | gauge | `space` with `FASTMOCK_METRICS_NAMES=true` | Stored messages and their raw size, per area with the label (PostgreSQL only; cluster-wide, aggregate with `max`). |
 
 The full list, with the storage and event metrics, is in [Observability](../operations/observability.md#mail).
 

@@ -129,12 +129,13 @@ pub async fn upgrade(
         "fastmock.websocket",
         otel.name = "websocket session",
         otel.kind = "server",
-        url.path = %cr.path,
+        url.path = %app.redactor.path(&cr.path),
         fastmock.stub_id = %r.stub_id,
         fastmock.ws.sent = tracing::field::Empty,
         fastmock.ws.received = tracing::field::Empty,
     );
     let label = found.name.clone().unwrap_or_else(|| r.stub_id.to_string());
+    let label = app.engine.metric_label("stub", &label);
     let session = Session {
         templates,
         def: found.def,
@@ -153,7 +154,7 @@ pub async fn upgrade(
             async move {
                 let _permit = permit;
                 metrics::gauge!("fastmock_ws_connections").increment(1.0);
-                metrics::counter!("fastmock_ws_sessions_total", "stub" => label).increment(1);
+                metrics::counter!("fastmock_ws_sessions_total", label).increment(1);
                 session.run(socket).await;
                 metrics::gauge!("fastmock_ws_connections").decrement(1.0);
             }

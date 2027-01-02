@@ -33,6 +33,7 @@ const LOGIN_ERRORS: Record<string, string> = {
   idp_error: 'The identity provider did not complete the sign-in.',
   failed: 'Sign-in failed: the answer of the identity provider could not be verified.',
   no_access: 'You signed in, but your account has no access to this FastMock server. Ask an administrator to bind your user or one of your groups to a role.',
+  identity_conflict: 'This user name belongs to another account of the identity provider. Ask an administrator to release the name.',
   unavailable: 'Sign-in is unavailable right now (identity provider or session store unreachable). Try again later.',
 };
 

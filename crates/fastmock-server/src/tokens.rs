@@ -7,7 +7,7 @@ use axum::http::StatusCode;
 use axum::routing::get;
 use axum::{Json, Router};
 use chrono::{DateTime, SubsecRound, Utc};
-use fastmock_core::{ApiToken, ApiTokenStatus, TokenStore};
+use fastmock_core::{ApiToken, ApiTokenStatus, TokenCreated, TokenLimit, TokenLimits, TokenStore};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 use uuid::Uuid;
@@ -21,6 +21,8 @@ const MAX_NAME: usize = 128;
 const MAX_DESCRIPTION: usize = 1024;
 /// Revoked and expired tokens are kept this long for inspection, then deleted.
 pub const KEEP_INACTIVE_DAYS: i64 = 90;
+/// Of them, only the newest.
+const KEEP_INACTIVE: u32 = 5_000;
 /// Prefix of managed token values.
 pub const TOKEN_PREFIX: &str = "fm_";
 
@@ -49,6 +51,7 @@ pub fn generate_token() -> String {
 pub struct TokenService {
     store: Arc<dyn TokenStore>,
     lookups: franshub_auth::TokenService,
+    limits: TokenLimits,
 }
 
 impl TokenService {
@@ -57,7 +60,14 @@ impl TokenService {
         Self {
             store,
             lookups: franshub_auth::TokenService::new(platform, FORMAT.clone(), ttl),
+            limits: TokenLimits::default(),
         }
+    }
+
+    /// This service with other limits than the default ones.
+    pub fn with_limits(mut self, limits: TokenLimits) -> Self {
+        self.limits = limits;
+        self
     }
 
     pub fn store(&self) -> &Arc<dyn TokenStore> {
@@ -200,6 +210,14 @@ pub async fn maintain(app: &AppState) {
         Ok(_) => {}
         Err(e) => tracing::error!(error = %e, "token retention failed"),
     }
+    let store = app.tokens.store();
+    match store.purge_inactive_over(KEEP_INACTIVE, Utc::now()).await {
+        Ok(n) if n > 0 => {
+            tracing::info!(deleted = n, "the oldest revoked and expired tokens deleted");
+        }
+        Ok(_) => {}
+        Err(e) => tracing::error!(error = %e, "token retention failed"),
+    }
     refresh_gauge(app).await;
 }
 
@@ -325,6 +343,25 @@ pub struct TokensQuery {
     pub space: Option<String>,
     /// `active`, `expired` or `revoked`.
     pub status: Option<String>,
+    /// Only tokens created by the principal with this name (`createdBy` of the token).
+    #[serde(rename = "createdBy")]
+    pub created_by: Option<String>,
+}
+
+#[derive(Deserialize, utoipa::IntoParams)]
+#[into_params(parameter_in = Query)]
+pub struct RevokeQuery {
+    /// Name of the principal that created the tokens (`createdBy` of a token).
+    #[serde(rename = "createdBy")]
+    pub created_by: String,
+}
+
+#[derive(Serialize, utoipa::ToSchema)]
+pub struct RevokedTokens {
+    /// Ids of the tokens that were revoked, with the tokens they created.
+    pub revoked: Vec<Uuid>,
+    /// Active tokens of this creator that the caller may not revoke.
+    pub skipped: usize,
 }
 
 fn valid_name(name: &str) -> bool {
@@ -470,6 +507,48 @@ fn audit_space(t: &ApiToken) -> Option<&str> {
     }
 }
 
+fn caller_inactive() -> ApiError {
+    ApiError(
+        StatusCode::UNAUTHORIZED,
+        "the calling token is no longer active".into(),
+    )
+}
+
+fn limit_reached(l: &TokenLimit, max: &TokenLimits) -> ApiError {
+    let revoke = "revoke tokens that are not used any more";
+    let (status, text) = match l {
+        TokenLimit::Active => (
+            StatusCode::CONFLICT,
+            format!(
+                "{} managed tokens are active (FASTMOCK_TOKENS_MAX_ACTIVE); {revoke}",
+                max.active
+            ),
+        ),
+        TokenLimit::Creator(name) => (
+            StatusCode::CONFLICT,
+            format!(
+                "{name} has {} active managed tokens (FASTMOCK_TOKENS_MAX_PER_CREATOR); {revoke}",
+                max.per_creator
+            ),
+        ),
+        TokenLimit::Space(space) => (
+            StatusCode::CONFLICT,
+            format!(
+                "space {space} has {} active managed tokens (FASTMOCK_TOKENS_MAX_PER_SPACE); {revoke}",
+                max.per_space
+            ),
+        ),
+        TokenLimit::Hour(name) => (
+            StatusCode::TOO_MANY_REQUESTS,
+            format!(
+                "{name} created {} managed tokens in the last hour (FASTMOCK_TOKENS_MAX_PER_HOUR); retry later",
+                max.per_hour
+            ),
+        ),
+    };
+    ApiError(status, text)
+}
+
 #[utoipa::path(
     post, path = "/__admin/tokens", tag = "tokens", operation_id = "createToken",
     summary = "Create a managed token",
@@ -481,7 +560,8 @@ fn audit_space(t: &ApiToken) -> Option<&str> {
         (status = 401, description = "Missing or invalid token", body = ErrorBody),
         (status = 403, description = "The caller cannot grant this role in these scopes", body = ErrorBody),
         (status = 404, description = "Unknown space", body = ErrorBody),
-        (status = 409, description = "An active token or a static token has this name, or authentication is disabled (`FASTMOCK_AUTH_DISABLED=true`)", body = ErrorBody),
+        (status = 409, description = "An active token or a static token has this name, there are as many active tokens as `FASTMOCK_TOKENS_MAX_ACTIVE`, `FASTMOCK_TOKENS_MAX_PER_CREATOR` or `FASTMOCK_TOKENS_MAX_PER_SPACE` allow, or authentication is disabled (`FASTMOCK_AUTH_DISABLED=true`)", body = ErrorBody),
+        (status = 429, description = "The creator created `FASTMOCK_TOKENS_MAX_PER_HOUR` tokens in the last hour", body = ErrorBody),
     ),
     security(("bearer" = []))
 )]
@@ -577,12 +657,7 @@ pub async fn create_token(
             .get(parent)
             .await?
             .filter(|t| t.status(now) == ApiTokenStatus::Active)
-            .ok_or_else(|| {
-                ApiError(
-                    StatusCode::UNAUTHORIZED,
-                    "the calling token is no longer active".into(),
-                )
-            })?;
+            .ok_or_else(caller_inactive)?;
         expires_at = expires_at.min(pt.expires_at);
     }
     let t = ApiToken {
@@ -601,11 +676,18 @@ pub async fn create_token(
         revoked: false,
         parent_id: p.token_id,
     };
-    if !app.tokens.store().create(&t, now).await? {
-        return Err(ApiError(
-            StatusCode::CONFLICT,
-            format!("an active token named {} exists", t.name),
-        ));
+    let store = app.tokens.store();
+    let limits = &app.tokens.limits;
+    match store.create_within(&t, now, limits).await? {
+        TokenCreated::Created => {}
+        TokenCreated::NameTaken => {
+            return Err(ApiError(
+                StatusCode::CONFLICT,
+                format!("an active token named {} exists", t.name),
+            ));
+        }
+        TokenCreated::ParentInactive => return Err(caller_inactive()),
+        TokenCreated::Full(l) => return Err(limit_reached(&l, limits)),
     }
     app.tokens.forget(&t.sha256);
     app.tokens.note_created();
@@ -623,7 +705,7 @@ pub async fn create_token(
 #[utoipa::path(
     get, path = "/__admin/tokens", tag = "tokens", operation_id = "listTokens",
     summary = "List managed tokens",
-    description = "Metadata only, newest first, including revoked and expired tokens (kept for 90 days). Lists the tokens for which the caller holds `tokens:read` in every scope; global tokens need it globally, `*` tokens globally or through a `*` grant.",
+    description = "Metadata only, newest first, including revoked and expired tokens (kept for 90 days, at most the newest 5000). Lists the tokens for which the caller holds `tokens:read` in every scope; global tokens need it globally, `*` tokens globally or through a `*` grant.",
     params(TokensQuery),
     responses(
         (status = 200, description = "Tokens", body = TokenList),
@@ -659,6 +741,7 @@ pub async fn list_tokens(
         .iter()
         .filter(|t| holds_everywhere(&p, Permission::TokensRead, t))
         .filter(|t| status.is_none_or(|s| t.status(now) == s))
+        .filter(|t| q.created_by.as_ref().is_none_or(|c| *c == t.created_by))
         .filter(|t| {
             q.space
                 .as_ref()
@@ -787,24 +870,73 @@ pub async fn revoke_token(
 /// Revokes every active token created, directly or not, by the token `root`.
 async fn revoke_descendants(app: &AppState, root: Uuid, at: DateTime<Utc>) -> ApiResult<Vec<Uuid>> {
     let store = app.tokens.store();
-    let all = store.list().await?;
-    let mut frontier = vec![root];
-    let mut seen: Vec<Uuid> = vec![root];
+    let mut parents = vec![root];
+    let mut seen = BTreeSet::from([root]);
     let mut revoked: Vec<Uuid> = Vec::new();
-    while let Some(parent) = frontier.pop() {
-        for t in all.iter().filter(|t| t.parent_id == Some(parent)) {
-            if seen.contains(&t.id) {
+    while !parents.is_empty() {
+        let children = store.children_of(&parents).await?;
+        parents.clear();
+        for t in children {
+            if !seen.insert(t.id) {
                 continue;
             }
-            seen.push(t.id);
             if store.revoke(t.id, at).await? {
                 app.tokens.forget(&t.sha256);
                 revoked.push(t.id);
             }
-            frontier.push(t.id);
+            parents.push(t.id);
         }
     }
     Ok(revoked)
+}
+
+#[utoipa::path(
+    delete, path = "/__admin/tokens", tag = "tokens", operation_id = "revokeTokensOfCreator",
+    summary = "Revoke the managed tokens of a creator",
+    description = "Revokes every active token whose `createdBy` is the given name, with the tokens they created. Use it after a static token was replaced or a person left: managed tokens do not end with the static token or the user that created them. Revokes the tokens for which the caller holds `tokens:write` in every scope and counts the others in `skipped`.",
+    params(RevokeQuery),
+    responses(
+        (status = 200, description = "The revoked tokens", body = RevokedTokens),
+        (status = 400, description = "`createdBy` is missing", body = ErrorBody),
+        (status = 401, description = "Missing or invalid token", body = ErrorBody),
+        (status = 403, description = "Requires tokens:write", body = ErrorBody),
+        (status = 409, description = "Authentication is disabled (`FASTMOCK_AUTH_DISABLED=true`)", body = ErrorBody),
+    ),
+    security(("bearer" = []))
+)]
+pub async fn revoke_tokens_of(
+    State(app): State<AppState>,
+    Extension(p): Extension<Principal>,
+    Query(q): Query<RevokeQuery>,
+) -> ApiResult<Json<RevokedTokens>> {
+    auth_enabled(&app, "revoked")?;
+    let store = app.tokens.store();
+    let now = stored_precision(Utc::now());
+    let mut revoked = Vec::new();
+    let mut skipped = 0;
+    for t in store.list().await? {
+        if t.created_by != q.created_by || t.status(now) != ApiTokenStatus::Active {
+            continue;
+        }
+        if !holds_everywhere(&p, Permission::TokensWrite, &t) {
+            skipped += usize::from(holds_everywhere(&p, Permission::TokensRead, &t));
+            continue;
+        }
+        if store.revoke(t.id, now).await? {
+            app.tokens.forget(&t.sha256);
+            let children = revoke_descendants(&app, t.id, now).await?;
+            let mut detail = audit_detail(&t);
+            detail["self"] = json!(p.token_id == Some(t.id));
+            if !children.is_empty() {
+                detail["revokedChildren"] = json!(children);
+            }
+            audit_event_in(&app, &p, audit_space(&t), "token.revoke", detail).await;
+            revoked.push(t.id);
+            revoked.extend(children);
+        }
+    }
+    refresh_gauge(&app).await;
+    Ok(Json(RevokedTokens { revoked, skipped }))
 }
 
 /// A role and the scopes in which the caller may grant it.
@@ -889,7 +1021,10 @@ pub async fn token_options(
 
 pub fn routes() -> Router<AppState> {
     Router::new()
-        .route("/tokens", get(list_tokens).post(create_token))
+        .route(
+            "/tokens",
+            get(list_tokens).post(create_token).delete(revoke_tokens_of),
+        )
         .route("/tokens/options", get(token_options))
         .route("/tokens/self", get(own_token))
         .route("/tokens/{id}", get(get_token).delete(revoke_token))
@@ -898,7 +1033,7 @@ pub fn routes() -> Router<AppState> {
 #[derive(utoipa::OpenApi)]
 #[openapi(
     tags((name = "tokens", description = "Managed admin tokens with expiry and revocation")),
-    paths(create_token, list_tokens, token_options, own_token, get_token, revoke_token),
+    paths(create_token, list_tokens, token_options, own_token, get_token, revoke_token, revoke_tokens_of),
     components(schemas(TokenStatus))
 )]
 pub struct TokensApi;
@@ -934,6 +1069,62 @@ mod tests {
         assert!(!looks_managed("fm_admin_token_for_access_tests_0123456789"));
         assert!(!looks_managed(&generate_token().to_uppercase()));
         assert!(!looks_managed(&format!("{}0", generate_token())));
+    }
+
+    #[tokio::test]
+    async fn limits_count_a_chain_of_tokens_for_its_first_creator() {
+        let store = MemoryTokens::default();
+        let limits = TokenLimits {
+            active: 6,
+            per_creator: 3,
+            per_space: 2,
+            per_hour: 4,
+        };
+        let add = async |name: &str, by: &str, parent: Option<&ApiToken>, spaces: &[&str]| {
+            let mut t = token(name, name, chrono::Duration::days(1));
+            t.created_by = by.into();
+            t.parent_id = parent.map(|p| p.id);
+            t.spaces = spaces.iter().map(|s| s.to_string()).collect();
+            let r = store.create_within(&t, Utc::now(), &limits).await.unwrap();
+            (t, r)
+        };
+        let (a, r) = add("a", "ops", None, &[]).await;
+        assert_eq!(r, TokenCreated::Created);
+        let (b, _) = add("b", "a", Some(&a), &["pay"]).await;
+        let (c, _) = add("c", "b", Some(&b), &["pay"]).await;
+        let of_ops = TokenCreated::Full(TokenLimit::Creator("ops".into()));
+        assert_eq!(add("d", "c", Some(&c), &[]).await.1, of_ops);
+        assert_eq!(add("d", "ops", None, &[]).await.1, of_ops);
+        assert_eq!(
+            add("d", "dev", None, &["bill", "pay"]).await.1,
+            TokenCreated::Full(TokenLimit::Space("pay".into()))
+        );
+        assert!(store.revoke(c.id, Utc::now()).await.unwrap());
+        assert_eq!(
+            add("d", "c", Some(&c), &[]).await.1,
+            TokenCreated::ParentInactive
+        );
+        assert_eq!(add("d", "ops", None, &["*"]).await.1, TokenCreated::Created);
+        assert!(store.revoke(b.id, Utc::now()).await.unwrap());
+        assert_eq!(
+            add("e", "ops", None, &[]).await.1,
+            TokenCreated::Full(TokenLimit::Hour("ops".into()))
+        );
+        assert_eq!(add("a", "dev", None, &[]).await.1, TokenCreated::NameTaken);
+        for n in ["f", "g", "h"] {
+            assert_eq!(add(n, "dev", None, &[]).await.1, TokenCreated::Created);
+        }
+        add("i", "qa", None, &[]).await;
+        assert_eq!(
+            add("j", "qa", None, &[]).await.1,
+            TokenCreated::Full(TokenLimit::Active)
+        );
+        assert_eq!(store.purge_inactive_over(1, Utc::now()).await.unwrap(), 1);
+        assert!(
+            store.get(c.id).await.unwrap().is_none(),
+            "the older one goes"
+        );
+        assert!(store.get(b.id).await.unwrap().is_some());
     }
 
     #[tokio::test]
@@ -975,8 +1166,19 @@ mod tests {
 
     #[async_trait::async_trait]
     impl TokenStore for Probe {
-        async fn create(&self, t: &ApiToken, now: DateTime<Utc>) -> anyhow::Result<bool> {
-            self.inner.create(t, now).await
+        async fn create_within(
+            &self,
+            t: &ApiToken,
+            now: DateTime<Utc>,
+            limits: &TokenLimits,
+        ) -> anyhow::Result<TokenCreated> {
+            self.inner.create_within(t, now, limits).await
+        }
+        async fn children_of(&self, parents: &[Uuid]) -> anyhow::Result<Vec<ApiToken>> {
+            self.inner.children_of(parents).await
+        }
+        async fn purge_inactive_over(&self, n: u32, at: DateTime<Utc>) -> anyhow::Result<u64> {
+            self.inner.purge_inactive_over(n, at).await
         }
         async fn get(&self, id: Uuid) -> anyhow::Result<Option<ApiToken>> {
             self.inner.get(id).await

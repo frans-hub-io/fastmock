@@ -3,6 +3,8 @@
 
 /// JWT validation from the platform crate `franshub-oidc`.
 pub use franshub_oidc::jwt;
+mod gate;
+pub mod identity;
 pub mod routes;
 pub mod session;
 pub mod settings;
@@ -45,9 +47,6 @@ struct Refreshes {
 /// Audit entries about failed sign-ins without a user: anybody can cause them.
 const UNKNOWN_FAILURES: f64 = 100.0;
 const UNKNOWN_FAILURES_PER_SECOND: f64 = 10.0;
-/// Token requests of a replica at a time, and how long a sign-in waits for its turn.
-const EXCHANGES: usize = 64;
-const EXCHANGE_WAIT: Duration = Duration::from_secs(10);
 
 /// The endpoints of the provider, from its discovery document.
 #[derive(Debug)]
@@ -85,7 +84,9 @@ pub struct Oidc {
     jwks: RwLock<Arc<JwkSet>>,
     refreshed: tokio::sync::Mutex<Refreshes>,
     unknown_failures: Mutex<Bucket>,
-    exchanges: tokio::sync::Semaphore,
+    exchanges: gate::ExchangeGate,
+    /// `None` with `FASTMOCK_OIDC_BIND_IDENTITY=false`: only the user name counts.
+    owners: Option<identity::Owners>,
     seal: franshub_oidc::LoginSeal,
     used: session::UsedLogins,
 }
@@ -162,8 +163,36 @@ fn error_code(body: &[u8]) -> String {
         .unwrap_or_else(|| "unknown".into())
 }
 
+/// Who a valid API bearer token stands for.
+pub enum Bearer {
+    Principal(Principal),
+    /// No binding applies to the user or its groups.
+    NoBinding(String),
+    /// The user name belongs to another subject of the provider.
+    OtherIdentity(String),
+}
+
+/// Why an API bearer token was not accepted.
+pub enum BearerError {
+    Invalid(JwtError),
+    Store(anyhow::Error),
+}
+
+impl From<JwtError> for BearerError {
+    fn from(e: JwtError) -> Self {
+        Self::Invalid(e)
+    }
+}
+
 impl Oidc {
-    pub fn new(settings: OidcSettings) -> anyhow::Result<Arc<Self>> {
+    /// An OIDC client; `identities` remembers which subject a user name belongs to.
+    pub fn new(
+        settings: OidcSettings,
+        identities: Arc<dyn identity::IdentityStore>,
+    ) -> anyhow::Result<Arc<Self>> {
+        let owners = settings
+            .bind_identity
+            .then(|| identity::Owners::new(identities));
         let mut hosts: Vec<String> =
             vec![host_of(&settings.issuer_url).context("FASTMOCK_OIDC_ISSUER has no host")?];
         for h in &settings.allowed_hosts {
@@ -220,7 +249,8 @@ impl Oidc {
                 tokens: UNKNOWN_FAILURES,
                 at: Instant::now(),
             }),
-            exchanges: tokio::sync::Semaphore::new(EXCHANGES),
+            exchanges: gate::ExchangeGate::new(),
+            owners,
             seal,
             used: session::UsedLogins::default(),
         }))
@@ -494,7 +524,7 @@ impl Oidc {
         &self,
         auth: &Authenticator,
         token: &str,
-    ) -> Result<Result<Principal, Identity>, JwtError> {
+    ) -> Result<Bearer, BearerError> {
         let audience = self.settings.api_audience.as_deref().unwrap_or_default();
         let claims = self.validate(token, audience, None, false).await?;
         let (name, groups) = self.identity(&claims);
@@ -506,19 +536,77 @@ impl Oidc {
                     .and_then(clean_name)
             })
             .ok_or(JwtError::Claims("sub"))?;
-        Ok(user_principal(
-            auth,
-            Identity {
-                name,
-                groups: groups.unwrap_or_default(),
-            },
-        ))
+        let identity = Identity {
+            name,
+            groups: groups.unwrap_or_default(),
+        };
+        let principal = match user_principal(auth, identity) {
+            Ok(p) => p,
+            Err(id) => return Ok(Bearer::NoBinding(id.name)),
+        };
+        let owns = self.owns_name(audience, &principal.name, &claims).await;
+        Ok(match owns.map_err(BearerError::Store)? {
+            true => Bearer::Principal(principal),
+            false => Bearer::OtherIdentity(principal.name),
+        })
+    }
+
+    /// Whether the subject of `claims` may use the user name, for tokens of `audience` (the client id or
+    /// the API audience). A name without a subject becomes this one's, so ask only for a user that has
+    /// access.
+    pub async fn owns_name(
+        &self,
+        audience: &str,
+        name: &str,
+        claims: &Map<String, Value>,
+    ) -> anyhow::Result<bool> {
+        let Some(owners) = &self.owners else {
+            return Ok(true);
+        };
+        let sub = claims.get("sub").and_then(Value::as_str).unwrap_or("");
+        // A sign-in starts a session of hours, so it always asks the store.
+        let cached = audience != self.settings.client_id;
+        let record = match cached && self.settings.pairwise_subjects {
+            true => audience,
+            false => "",
+        };
+        let ok = !sub.is_empty()
+            && owners
+                .owns(&self.settings.issuer, record, name, sub, cached)
+                .await?;
+        if !ok {
+            metrics::counter!("fastmock_admin_auth_failures_total", "reason" => "identity")
+                .increment(1);
+            tracing::warn!(target: "audit", principal = %name, "request rejected: the user name belongs to another identity of the provider, or the token has no subject; an administrator can release the name");
+        }
+        Ok(ok)
+    }
+
+    /// Gives a user name free and ends its sessions: the next identity that signs in with the name gets
+    /// it. Returns whether the name had an identity. Other replicas follow within ten seconds.
+    pub async fn release_name(
+        &self,
+        hot: &dyn fastmock_core::HotStore,
+        name: &str,
+    ) -> anyhow::Result<bool> {
+        let released = match &self.owners {
+            Some(o) => o.release(name).await?,
+            None => false,
+        };
+        let sessions = session::Sessions {
+            hot,
+            life: self.lifetimes(),
+        };
+        sessions.end_all(name).await?;
+        Ok(released)
     }
 
     /// Waits for the turn to send a token request; `None` when none came in time.
-    pub async fn exchange_turn(&self) -> Option<tokio::sync::SemaphorePermit<'_>> {
-        let turn = tokio::time::timeout(EXCHANGE_WAIT, self.exchanges.acquire()).await;
-        turn.ok()?.ok()
+    pub async fn exchange_turn(
+        &self,
+        client: franshub_http::ClientAddr,
+    ) -> Option<gate::ExchangeTurn<'_>> {
+        self.exchanges.turn(client).await
     }
 
     /// Whether one more failed sign-in without a user goes into the audit log (burst 100, 10 per second).
@@ -842,6 +930,10 @@ mod tests {
     use axum::http::HeaderValue;
     use serde_json::json;
 
+    fn ids() -> Arc<dyn identity::IdentityStore> {
+        Arc::new(identity::MemoryIdentityStore::default())
+    }
+
     #[test]
     fn claims_by_name_or_path() {
         let c: Map<String, Value> = serde_json::from_value(json!({
@@ -955,7 +1047,8 @@ mod tests {
                 .map(String::from)
             }
         };
-        let by_email = Oidc::new(settings::from_env(&vars("email")).unwrap().unwrap()).unwrap();
+        let by_email =
+            Oidc::new(settings::from_env(&vars("email")).unwrap().unwrap(), ids()).unwrap();
         let c = |v: Value| -> Map<String, Value> { serde_json::from_value(v).unwrap() };
         let mail = "alice@example.com";
         assert_eq!(by_email.identity(&c(json!({"email": mail}))).0, None);
@@ -972,7 +1065,7 @@ mod tests {
                 .as_deref(),
             Some(mail)
         );
-        let by_sub = Oidc::new(settings::from_env(&vars("sub")).unwrap().unwrap()).unwrap();
+        let by_sub = Oidc::new(settings::from_env(&vars("sub")).unwrap().unwrap(), ids()).unwrap();
         assert_eq!(
             by_sub.identity(&c(json!({"sub": "u-1"}))).0.as_deref(),
             Some("u-1")

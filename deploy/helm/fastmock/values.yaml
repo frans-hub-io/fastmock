@@ -53,6 +53,18 @@ callbacks:
   workers: 32
   timeout: 10s
 
+adminLimits:
+  trustedProxies: []
+  openBuiltinCidrs: []
+  metricsNames: false
+  oidcBindIdentity: true
+  oidcPairwiseSubjects: false
+  tokens:
+    maxActive: 5000
+    maxPerCreator: 1000
+    maxPerSpace: 1000
+    maxPerHour: 500
+
 secrets:
   existingSecret: ""
   stubSecrets: []

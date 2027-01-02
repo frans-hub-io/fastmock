@@ -169,14 +169,24 @@ The last response repeats once the scenario reaches its state. Reset with `DELET
 
 ## Secrets
 
-Generated stubs never contain secrets:
+The request side of a generated stub holds no secrets. What counts as a secret is described in
+[Security: redaction](../operations/security.md#redaction). The stub still matches the same request, and the same
+request with another value in place of the secret:
 
-- the journal already masks sensitive headers, query parameters and JSON fields (`FASTMOCK_REDACT_HEADERS`,
-  `FASTMOCK_REDACT_JSON_KEYS`) before anything is stored;
-- sensitive request headers named in `captureHeaders`/`requestHeaders` become `matches: ".+"` instead of the
-  value;
-- sensitive JSON fields are removed from `equalToJson` matchers, which then use `ignoreExtraElements: true`; a
-  text body that contains a secret is not used as a matcher at all.
+- a sensitive request header or query parameter must be present, with any value (`matches: ".+"`);
+- sensitive JSON fields are left out of `equalToJson` matchers, which then use `ignoreExtraElements: true`; another
+  string that contains a secret matches any value (`${json-unit.ignore}`);
+- in form, XML and other text bodies the masked parts match anything and the rest is compared; a text longer than
+  8 KiB that contains a secret is not used as a matcher.
+
+The response side differs between the two ways to record:
+
+- **Live recording** keeps the response body and the headers in `captureHeaders` as the upstream sent them, so that
+  clients get the same answer from the mock. When the upstream answers with real credentials, for example from a
+  sign-in endpoint, edit or delete these stubs before you share them. Callers with the `viewer` role see stubs with
+  the secrets masked.
+- **Snapshots** are made from the journal, which holds masked data: a masked value is replayed as `***`. The
+  response lists such requests in `warnings`.
 
 ## Limits
 

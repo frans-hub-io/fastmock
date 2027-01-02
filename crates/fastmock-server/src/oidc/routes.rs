@@ -4,17 +4,18 @@
 use std::time::Duration;
 
 use axum::Json;
-use axum::extract::{Query, State};
+use axum::extract::{ConnectInfo, Extension, Path, Query, State};
 use axum::http::{HeaderMap, HeaderValue, StatusCode, header};
 use axum::response::{IntoResponse, Response};
-use axum::routing::{get, post};
+use axum::routing::{delete, get, post};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 
 use super::session::{self, PendingLogin, Sessions, random_secret};
 use super::{Identity, Oidc, user_principal};
+use crate::access::PermSet;
 use crate::access::PrincipalKind;
-use crate::admin::{ErrorBody, audit_event};
+use crate::admin::{ApiError, ApiResult, ErrorBody, audit_event};
 use crate::auth::Principal;
 use crate::state::AppState;
 
@@ -213,10 +214,23 @@ async fn audit_failure(app: &AppState, name: Option<&str>, reason: &str) {
     audit_event(app, &p, "auth.login_failed", json!({"reason": reason})).await;
 }
 
+/// The client of a request: the peer of the connection, or what a proxy of
+/// `FASTMOCK_ADMIN_TRUSTED_PROXIES` names.
+fn client_of(
+    app: &AppState,
+    peer: Option<std::net::SocketAddr>,
+    headers: &HeaderMap,
+) -> franshub_http::ClientAddr {
+    match peer {
+        Some(p) => app.cfg.admin_trusted_proxies.client(p.ip(), headers),
+        None => franshub_http::ClientAddr::of(&Default::default()),
+    }
+}
+
 #[utoipa::path(
     get, path = "/__admin/auth/callback", tag = "auth", operation_id = "loginCallback",
     summary = "SSO sign-in callback",
-    description = "The identity provider redirects here. FastMock checks `state` (single use) and the login cookie, exchanges the code with the PKCE verifier, validates the ID token (signature, `iss`, `aud`, `azp`, `exp`, `iat`, `nonce`), reads the username and groups (falling back to userinfo for groups), and creates a session when the user has at least one binding. Success redirects to the `return` path with the session cookie; failure redirects to `/ui/?loginError=<code>` where code is `invalid_state`, `idp_error`, `failed`, `no_access` or `unavailable`.",
+    description = "The identity provider redirects here. FastMock checks `state` (single use) and the login cookie, exchanges the code with the PKCE verifier, validates the ID token (signature, `iss`, `aud`, `azp`, `exp`, `iat`, `nonce`), reads the username and groups (falling back to userinfo for groups), and creates a session when the user has at least one binding. Success redirects to the `return` path with the session cookie; failure redirects to `/ui/?loginError=<code>` where code is `invalid_state`, `idp_error`, `failed`, `no_access`, `identity_conflict` or `unavailable`.",
     params(CallbackQuery),
     responses(
         (status = 302, description = "Redirect to the UI"),
@@ -226,6 +240,7 @@ async fn audit_failure(app: &AppState, name: Option<&str>, reason: &str) {
 )]
 pub async fn callback(
     State(app): State<AppState>,
+    peer: Option<Extension<ConnectInfo<std::net::SocketAddr>>>,
     headers: HeaderMap,
     Query(q): Query<CallbackQuery>,
 ) -> Response {
@@ -274,7 +289,8 @@ pub async fn callback(
         login_result("invalid_state");
         return failed_login(&oidc, "invalid_state");
     };
-    let Some(turn) = oidc.exchange_turn().await else {
+    let client = client_of(&app, peer.map(|p| p.0.0), &headers);
+    let Some(turn) = oidc.exchange_turn(client).await else {
         login_result("unavailable");
         tracing::warn!("too many sign-ins at once: one ended without a token request");
         return failed_login(&oidc, "unavailable");
@@ -353,6 +369,28 @@ pub async fn callback(
             return failed_login(&oidc, "no_access");
         }
     };
+    let owns = oidc
+        .owns_name(&oidc.settings.client_id, &principal.name, &claims)
+        .await;
+    match owns {
+        Ok(true) => {}
+        Ok(false) => {
+            login_result("identity_conflict");
+            audit_failure(
+                &app,
+                Some(&principal.name),
+                "the user name belongs to another identity of the provider",
+            )
+            .await;
+            return failed_login(&oidc, "identity_conflict");
+        }
+        Err(e) => {
+            metrics::counter!("fastmock_store_errors_total", "store" => "identities").increment(1);
+            tracing::error!(error = %e, "checking the identity of a user name failed");
+            login_result("unavailable");
+            return failed_login(&oidc, "unavailable");
+        }
+    }
     let sessions = Sessions {
         hot,
         life: oidc.lifetimes(),
@@ -453,6 +491,59 @@ pub async fn logout(State(app): State<AppState>, headers: HeaderMap) -> Response
     r
 }
 
+#[derive(Serialize, utoipa::ToSchema)]
+pub struct ReleasedName {
+    /// The name belonged to an identity of the provider and is free now.
+    pub released: bool,
+}
+
+#[utoipa::path(
+    delete, path = "/__admin/users/{name}/identity", tag = "auth", operation_id = "releaseUserName",
+    summary = "Release a user name",
+    description = "A user name of the identity provider belongs to the subject (`sub`) that used it first; another subject with the same name is refused. This call forgets the subject and ends the sessions of the name, and the next identity that signs in with the name gets it, with every binding of the name. Needs every permission globally (role `admin`). Managed tokens that the user created stay valid: list them with `GET /__admin/tokens?createdBy=` and revoke them with `DELETE /__admin/tokens?createdBy=`. Other replicas follow within 10 seconds.",
+    params(("name" = String, Path, description = "User name")),
+    responses(
+        (status = 200, description = "Done; `released` is false when the name had no identity", body = ReleasedName),
+        (status = 401, description = "Missing or invalid token", body = ErrorBody),
+        (status = 403, description = "Requires role admin", body = ErrorBody),
+        (status = 404, description = "SSO is not configured", body = ErrorBody),
+    ),
+    security(("bearer" = []))
+)]
+pub async fn release_user_name(
+    State(app): State<AppState>,
+    Extension(p): Extension<Principal>,
+    Path(name): Path<String>,
+) -> ApiResult<Json<ReleasedName>> {
+    if !p.permissions.global().includes(PermSet::all()) {
+        p.count_denial();
+        return Err(ApiError(
+            StatusCode::FORBIDDEN,
+            "requires role admin".into(),
+        ));
+    }
+    let Some(oidc) = app.oidc.clone() else {
+        return Err(ApiError(
+            StatusCode::NOT_FOUND,
+            "SSO is not configured".into(),
+        ));
+    };
+    let released = oidc.release_name(app.stores.hot.as_ref(), &name).await?;
+    audit_event(
+        &app,
+        &p,
+        "auth.identity_release",
+        json!({"user": name, "released": released}),
+    )
+    .await;
+    Ok(Json(ReleasedName { released }))
+}
+
+/// Routes behind the admin authentication.
+pub fn admin_routes() -> axum::Router<AppState> {
+    axum::Router::new().route("/users/{name}/identity", delete(release_user_name))
+}
+
 pub fn csrf_header_ok(headers: &HeaderMap) -> bool {
     headers
         .get(CSRF_HEADER)
@@ -470,8 +561,8 @@ pub fn routes() -> axum::Router<AppState> {
 #[derive(utoipa::OpenApi)]
 #[openapi(
     tags((name = "auth", description = "SSO sign-in for the UI (OIDC, backend for frontend)")),
-    paths(auth_config, login, callback, logout),
-    components(schemas(AuthConfig, LogoutResponse))
+    paths(auth_config, login, callback, logout, release_user_name),
+    components(schemas(AuthConfig, LogoutResponse, ReleasedName))
 )]
 pub struct AuthApi;
 

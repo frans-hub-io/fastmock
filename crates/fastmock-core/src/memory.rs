@@ -679,7 +679,12 @@ pub struct MemoryTokens {
 
 #[async_trait]
 impl TokenStore for MemoryTokens {
-    async fn create(&self, token: &ApiToken, now: DateTime<Utc>) -> StoreResult<bool> {
+    async fn create_within(
+        &self,
+        token: &ApiToken,
+        now: DateTime<Utc>,
+        limits: &TokenLimits,
+    ) -> StoreResult<TokenCreated> {
         let mut v = self.tokens.lock().await;
         for t in v.iter_mut() {
             if t.name == token.name && t.revoked_at.is_none() && t.expires_at <= now {
@@ -689,15 +694,30 @@ impl TokenStore for MemoryTokens {
         if v.iter()
             .any(|t| t.name == token.name && t.revoked_at.is_none())
         {
-            return Ok(false);
+            return Ok(TokenCreated::NameTaken);
+        }
+        if let Some(parent) = token.parent_id
+            && !v
+                .iter()
+                .any(|t| t.id == parent && t.status(now) == ApiTokenStatus::Active)
+        {
+            return Ok(TokenCreated::ParentInactive);
         }
         if v.iter()
             .any(|t| t.id == token.id || t.sha256 == token.sha256)
         {
             anyhow::bail!("duplicate token id or hash");
         }
+        let stored: Vec<TokenUse> = v
+            .iter()
+            .map(|t| TokenUse::of(t, now))
+            .filter(|t| t.active || t.recent)
+            .collect();
+        if let Some(l) = limits.exceeded(&stored, token) {
+            return Ok(TokenCreated::Full(l));
+        }
         v.push(token.clone());
-        Ok(true)
+        Ok(TokenCreated::Created)
     }
 
     async fn get(&self, id: Uuid) -> StoreResult<Option<ApiToken>> {
@@ -771,6 +791,31 @@ impl TokenStore for MemoryTokens {
         let before = v.len();
         v.retain(|t| t.revoked_at.is_none_or(|r| r >= at) && t.expires_at >= at);
         Ok((before - v.len()) as u64)
+    }
+
+    async fn children_of(&self, parents: &[Uuid]) -> StoreResult<Vec<ApiToken>> {
+        Ok(self
+            .tokens
+            .lock()
+            .await
+            .iter()
+            .filter(|t| t.parent_id.is_some_and(|p| parents.contains(&p)))
+            .cloned()
+            .collect())
+    }
+
+    async fn purge_inactive_over(&self, keep: u32, now: DateTime<Utc>) -> StoreResult<u64> {
+        let mut v = self.tokens.lock().await;
+        let mut ended: Vec<(DateTime<Utc>, Uuid)> = v
+            .iter()
+            .filter(|t| t.status(now) != ApiTokenStatus::Active)
+            .map(|t| (t.revoked_at.unwrap_or(t.expires_at), t.id))
+            .collect();
+        ended.sort_unstable();
+        ended.truncate(ended.len().saturating_sub(keep as usize));
+        let gone: std::collections::HashSet<Uuid> = ended.into_iter().map(|(_, id)| id).collect();
+        v.retain(|t| !gone.contains(&t.id));
+        Ok(gone.len() as u64)
     }
 }
 

@@ -14,6 +14,7 @@ use crate::access::{
     AccessConfig, BUILTIN_ROLES, Binding, BindingScope, Grants, PermSet, Permission, PrincipalKind,
     ScopeKind, editor_permissions, legacy_fallback, legacy_gate, minimal_role, route_rule,
 };
+use crate::oidc::{Bearer, BearerError};
 use crate::state::AppState;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, utoipa::ToSchema)]
@@ -435,6 +436,8 @@ enum Rejection {
     Csrf,
     /// An OIDC user without any binding.
     NoBinding(String),
+    /// The user name belongs to another subject of the identity provider.
+    OtherIdentity(String),
 }
 
 /// An `Authorization` header decides alone: static tokens first (constant time over the list), then
@@ -463,9 +466,16 @@ async fn principal_of(
         && crate::oidc::jwt::jwt_shaped(value)
     {
         return match o.bearer_principal(&app.auth, value).await {
-            Ok(Ok(p)) => Ok(p),
-            Ok(Err(id)) => Err(Rejection::NoBinding(id.name)),
-            Err(e) => {
+            Ok(Bearer::Principal(p)) => Ok(p),
+            Ok(Bearer::NoBinding(name)) => Err(Rejection::NoBinding(name)),
+            Ok(Bearer::OtherIdentity(name)) => Err(Rejection::OtherIdentity(name)),
+            Err(BearerError::Store(e)) => {
+                metrics::counter!("fastmock_store_errors_total", "store" => "identities")
+                    .increment(1);
+                tracing::error!(error = %e, "checking the identity of a user name failed");
+                Err(Rejection::Unavailable("identity store unavailable"))
+            }
+            Err(BearerError::Invalid(e)) => {
                 tracing::warn!(target: "audit", path = %path, reason = %e, "admin request rejected: invalid bearer JWT");
                 Err(Rejection::Jwt)
             }
@@ -626,6 +636,17 @@ pub async fn admin_auth(State(app): State<AppState>, mut req: Request, next: Nex
                     "error": "forbidden",
                     "details": [format!("user {name} has no access: the access file binds neither user:{name} nor any of the user's groups")],
                     "required": required
+                })),
+            )
+                .into_response();
+        }
+        Err(Rejection::OtherIdentity(name)) => {
+            return (
+                StatusCode::FORBIDDEN,
+                axum::Json(serde_json::json!({
+                    "error": "forbidden",
+                    "details": [format!("the user name {name} belongs to another identity of the provider; an administrator can release it")],
+                    "required": "admin"
                 })),
             )
                 .into_response();

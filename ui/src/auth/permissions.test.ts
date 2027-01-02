@@ -78,6 +78,7 @@ describe('SSO helpers', () => {
     expect(takeLoginError('/?loginError=no_access&x=1')).toEqual({ code: 'no_access', rest: '/?x=1' });
     expect(takeLoginError('/stubs')).toEqual({ code: null, rest: '/stubs' });
     expect(loginErrorMessage('no_access')).toMatch(/no access/);
+    expect(loginErrorMessage('identity_conflict')).toMatch(/another account/);
     expect(loginErrorMessage('weird')).toBe('Sign-in failed (weird).');
   });
 });

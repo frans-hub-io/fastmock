@@ -33,6 +33,7 @@ pub mod openapi_doc;
 pub mod outbox;
 pub mod proxy;
 pub mod redact;
+pub mod scan_limit;
 pub mod services;
 pub mod snapshot;
 pub mod spaces;
@@ -169,6 +170,7 @@ pub async fn build(
     ));
     engine.reload().await?;
     engine.set_ownership(access.ownership());
+    engine.set_metric_names(cfg.metrics_names);
     let mail = mail_setup::build(&cfg, &access, pg.as_ref()).await?;
     let capture = capture::build(&cfg, &access, pg.as_ref())?;
     let problems = spaces::ownership_problems(&access, engine.snapshot().iter().map(|c| &c.stub));
@@ -191,7 +193,11 @@ pub async fn build(
     )?);
     let oidc = match &cfg.oidc {
         Some(s) => {
-            let o = oidc::Oidc::new(s.clone())?;
+            let identities: Arc<dyn oidc::identity::IdentityStore> = match &pg {
+                Some(pg) => Arc::new(oidc::identity::PgIdentities(pg.clone())),
+                None => Arc::new(oidc::identity::MemoryIdentityStore::default()),
+            };
+            let o = oidc::Oidc::new(s.clone(), identities)?;
             o.start().await?;
             Some(o)
         }
@@ -201,10 +207,16 @@ pub async fn build(
         &cfg.redact_headers,
         &cfg.redact_json_keys,
     ));
-    let policy = Arc::new(outbox::EgressPolicy::new(
-        cfg.callback_allowed_hosts.clone(),
-        cfg.callback_denied_cidrs.clone(),
-    ));
+    let policy = Arc::new(
+        outbox::EgressPolicy::new(
+            cfg.callback_allowed_hosts.clone(),
+            cfg.callback_denied_cidrs.clone(),
+        )
+        .with_builtin(
+            cfg.callback_builtin_cidrs.clone(),
+            cfg.callback_open_cidrs.clone(),
+        ),
+    );
     let outbound_roots = outbox::load_outbound_ca(cfg.outbound_ca_file.as_deref())?;
     let http = outbox::http_client(policy.clone(), cfg.callback_timeout, &outbound_roots)?;
     let egress = Arc::new(outbox::Egress::new(
@@ -288,8 +300,13 @@ pub async fn build(
             (cfg.max_inflight_body_bytes / 1024).max(1),
         )),
         journal_tx,
-        scans: Arc::new(tokio::sync::Semaphore::new(cfg.journal_scan_concurrency)),
-        tokens: Arc::new(tokens::TokenService::new(token_store, cfg.token_cache_ttl)),
+        scans: Arc::new(scan_limit::ScanLimiter::shared(
+            cfg.journal_scan_concurrency,
+        )),
+        tokens: Arc::new(
+            tokens::TokenService::new(token_store, cfg.token_cache_ttl)
+                .with_limits(cfg.token_limits),
+        ),
         oidc,
         mail_chaos: mail.as_ref().map(|_| mail_chaos_api::build(&stores)),
         mail_sealer: mail

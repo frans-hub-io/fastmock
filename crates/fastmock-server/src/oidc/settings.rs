@@ -27,6 +27,11 @@ pub struct OidcSettings {
     pub session_idle: Duration,
     /// Hosts besides the issuer's that discovery may point to.
     pub allowed_hosts: Vec<String>,
+    /// A user name belongs to the subject (`sub`) that used it first (`FASTMOCK_OIDC_BIND_IDENTITY`).
+    pub bind_identity: bool,
+    /// The provider gives one person another subject per client: bearer tokens are compared with the first
+    /// bearer token of the name only (`FASTMOCK_OIDC_PAIRWISE_SUBJECTS`).
+    pub pairwise_subjects: bool,
     /// Cookie without `Secure` and without the `__Host-` prefix (local http development only).
     pub insecure_cookie: bool,
 }
@@ -46,6 +51,8 @@ impl std::fmt::Debug for OidcSettings {
             .field("session_ttl", &self.session_ttl)
             .field("session_idle", &self.session_idle)
             .field("allowed_hosts", &self.allowed_hosts)
+            .field("bind_identity", &self.bind_identity)
+            .field("pairwise_subjects", &self.pairwise_subjects)
             .field("insecure_cookie", &self.insecure_cookie)
             .finish()
     }
@@ -64,6 +71,8 @@ const VARS: &[&str] = &[
     "OIDC_SESSION_TTL",
     "OIDC_SESSION_IDLE",
     "OIDC_ALLOWED_HOSTS",
+    "OIDC_BIND_IDENTITY",
+    "OIDC_PAIRWISE_SUBJECTS",
     "OIDC_INSECURE_COOKIE",
 ];
 
@@ -88,14 +97,14 @@ fn http_url(raw: &str, var: &str) -> anyhow::Result<Url> {
     Ok(u)
 }
 
-fn bool_of(var: &str, v: Option<String>) -> anyhow::Result<bool> {
+fn bool_of(var: &str, v: Option<String>, default: bool) -> anyhow::Result<bool> {
     match v
         .as_deref()
         .map(str::trim)
         .map(str::to_ascii_lowercase)
         .as_deref()
     {
-        None => Ok(false),
+        None => Ok(default),
         Some("1" | "true" | "yes" | "on") => Ok(true),
         Some("0" | "false" | "no" | "off") => Ok(false),
         Some(other) => bail!("FASTMOCK_{var}: not a boolean: {other}"),
@@ -219,7 +228,18 @@ pub fn from_env(env: &dyn Fn(&str) -> Option<String>) -> anyhow::Result<Option<O
         }
         allowed_hosts.push(h);
     }
-    let insecure_cookie = bool_of("OIDC_INSECURE_COOKIE", env("OIDC_INSECURE_COOKIE"))?;
+    let bind_identity = bool_of("OIDC_BIND_IDENTITY", env("OIDC_BIND_IDENTITY"), true)?;
+    let pairwise_subjects = bool_of(
+        "OIDC_PAIRWISE_SUBJECTS",
+        env("OIDC_PAIRWISE_SUBJECTS"),
+        false,
+    )?;
+    if pairwise_subjects && !bind_identity {
+        bail!(
+            "FASTMOCK_OIDC_PAIRWISE_SUBJECTS=true has no effect with FASTMOCK_OIDC_BIND_IDENTITY=false: set only one of them"
+        );
+    }
+    let insecure_cookie = bool_of("OIDC_INSECURE_COOKIE", env("OIDC_INSECURE_COOKIE"), false)?;
     if insecure_cookie && !is_loopback(&redirect_url) {
         bail!(
             "FASTMOCK_OIDC_INSECURE_COOKIE=true is allowed only when FASTMOCK_OIDC_REDIRECT_URL points to localhost, 127.0.0.1 or ::1"
@@ -239,6 +259,8 @@ pub fn from_env(env: &dyn Fn(&str) -> Option<String>) -> anyhow::Result<Option<O
         session_ttl,
         session_idle,
         allowed_hosts,
+        bind_identity,
+        pairwise_subjects,
         insecure_cookie,
     }))
 }
@@ -298,7 +320,22 @@ mod tests {
         assert_eq!(s.session_idle, Duration::from_secs(3600));
         assert!(s.api_audience.is_none());
         assert!(!s.insecure_cookie);
+        assert!(s.bind_identity && !s.pairwise_subjects);
         assert!(!format!("{s:?}").contains("s3cret"));
+    }
+
+    #[test]
+    fn identity_settings() {
+        let pairwise = parse(&with(&[("OIDC_PAIRWISE_SUBJECTS", "true")]));
+        assert!(pairwise.unwrap().unwrap().pairwise_subjects);
+        let names_only = parse(&with(&[("OIDC_BIND_IDENTITY", "false")]));
+        assert!(!names_only.unwrap().unwrap().bind_identity);
+        let both = with(&[
+            ("OIDC_BIND_IDENTITY", "false"),
+            ("OIDC_PAIRWISE_SUBJECTS", "true"),
+        ]);
+        assert!(err(&both).contains("FASTMOCK_OIDC_BIND_IDENTITY"));
+        assert!(err(&with(&[("OIDC_BIND_IDENTITY", "maybe")])).contains("OIDC_BIND_IDENTITY"));
     }
 
     #[test]

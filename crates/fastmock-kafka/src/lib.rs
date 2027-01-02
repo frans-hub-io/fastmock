@@ -351,7 +351,20 @@ impl SchemaRegistry {
             anyhow::bail!("schema registry URL must start with http:// or https://");
         }
         let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
-        let mut http = reqwest::Client::builder().timeout(Duration::from_secs(10));
+        let mut http = reqwest::Client::builder()
+            .timeout(Duration::from_secs(10))
+            .redirect(reqwest::redirect::Policy::custom(|attempt| {
+                let from = attempt.previous().last();
+                let same = from.is_some_and(|f| {
+                    f.host_str() == attempt.url().host_str()
+                        && (f.scheme() == attempt.url().scheme()
+                            || attempt.url().scheme() == "https")
+                });
+                match same && attempt.previous().len() <= 3 {
+                    true => attempt.follow(),
+                    false => attempt.error("the schema registry redirects to another host"),
+                }
+            }));
         if let Some(ca) = &opts.ca_file {
             for c in read_ca_bundle(ca)? {
                 http = http.add_root_certificate(reqwest::Certificate::from_der(c.as_ref())?);

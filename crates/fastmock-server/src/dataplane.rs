@@ -221,7 +221,7 @@ pub async fn data_plane_middleware(
         otel.name = %format!("{} {}", parts.method, source),
         otel.kind = "server",
         http.request.method = %parts.method,
-        url.path = %parts.uri.path(),
+        url.path = %app.redactor.path(parts.uri.path()),
         fastmock.source = %source,
         http.response.status_code = tracing::field::Empty,
         fastmock.stub_id = tracing::field::Empty,
@@ -388,7 +388,11 @@ pub async fn data_plane_middleware(
     }
     if let Some(s) = &stub {
         let label = s.name.clone().unwrap_or_else(|| s.id.to_string());
-        metrics::counter!("fastmock_stub_hits_total", "stub" => label).increment(1);
+        metrics::counter!(
+            "fastmock_stub_hits_total",
+            app.engine.metric_label("stub", &label)
+        )
+        .increment(1);
     }
     if !app.cfg.journal_enabled || skip_journal {
         return resp;
@@ -399,7 +403,7 @@ pub async fn data_plane_middleware(
             at: Utc::now(),
             source,
             method,
-            path,
+            path: app.redactor.path(&path),
             query: app.redactor.query(&raw_query),
             headers: app.redactor.headers(
                 journal_headers
@@ -443,7 +447,7 @@ pub async fn data_plane_middleware(
             at: Utc::now(),
             source,
             method,
-            path,
+            path: r.path(&path),
             query: r.query(&raw_query),
             headers: r.headers(
                 journal_headers
@@ -490,7 +494,10 @@ async fn finish_grpc_journal(
         Some("application/json"),
         app.cfg.journal_max_body,
     );
-    entry.grpc = Some(info);
+    entry.grpc = Some(fastmock_core::model::GrpcCallInfo {
+        message: info.message.as_deref().map(|m| r.mask_text(&r.scrub(m))),
+        ..info
+    });
     entry.fault = InjectedFault::merge(entry.fault.take(), injected);
     entry.duration_ms = start.elapsed().as_millis() as u64;
     match app.journal_tx.clone().try_reserve_owned() {

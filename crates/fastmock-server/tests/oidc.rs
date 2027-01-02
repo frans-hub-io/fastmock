@@ -330,6 +330,10 @@ async fn token(
         )
             .into_response();
     }
+    if f.get("code").is_some_and(|c| c.starts_with("slow")) {
+        tokio::time::sleep(Duration::from_secs(6)).await;
+        return bad("invalid_grant");
+    }
     let (code, wrong_nonce) = {
         let mut s = idp.st.lock().unwrap();
         s.token_requests += 1;
@@ -495,9 +499,12 @@ impl H {
         std::fs::write(&f, ACCESS).unwrap();
         cfg.access_file = Some(f);
         cfg.oidc = settings(idp, o.public.as_deref().unwrap_or(&admin), o)?;
+        cfg.admin_trusted_proxies = "127.0.0.1".parse().unwrap();
         let (app, data_router, admin_router, _policy) = fastmock_server::build(cfg, prom()).await?;
         let (tx, _rx) = watch::channel(false);
-        tokio::spawn(async move { axum::serve(al, admin_router).await.unwrap() });
+        let admin_service =
+            admin_router.into_make_service_with_connect_info::<std::net::SocketAddr>();
+        tokio::spawn(async move { axum::serve(al, admin_service).await.unwrap() });
         tokio::spawn(async move { axum::serve(dl, data_router).await.unwrap() });
         app.ready.store(true, Ordering::SeqCst);
         Ok(H {
@@ -1515,4 +1522,84 @@ async fn the_login_audit_line_has_no_empty_space() {
         .find(|l| l.contains("principal=spaceless") && l.contains("auth.login"))
         .unwrap_or_else(|| panic!("no auth.login line in {text}"));
     assert!(!line.contains("space="), "{line}");
+}
+
+/// Sign-ins that one client never finishes do not hold up the sign-in of another one.
+#[tokio::test]
+async fn one_client_does_not_use_up_the_sign_ins_of_the_others() {
+    let idp = Idp::start().await;
+    let h = Arc::new(H::start(StorageKind::Memory, &idp, &Opts::default()).await);
+    let name = h.app.oidc.as_ref().unwrap().login_cookie_name();
+    let mut busy = tokio::task::JoinSet::new();
+    for i in 0..80 {
+        let (_, url, cookies) = h.begin("/ui/").await;
+        let state = url.split("state=").nth(1).unwrap();
+        let state = state.split('&').next().unwrap().to_string();
+        let cookie = cookie_val(cookie_named(&cookies, name).unwrap());
+        let rq = h
+            .http
+            .get(format!(
+                "{}/__admin/auth/callback?state={state}&code=slow-{i}",
+                h.admin
+            ))
+            .header(header::COOKIE, format!("{name}={cookie}"))
+            .header("x-forwarded-for", "203.0.113.9");
+        busy.spawn(rq.send());
+    }
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    let t0 = std::time::Instant::now();
+    let r = h.login(&idp, Some(user("carol", &[])), "/ui/").await;
+    assert_eq!(r.location, "/ui/", "signed in");
+    assert!(r.session.is_some());
+    assert!(t0.elapsed() < Duration::from_secs(2), "{:?}", t0.elapsed());
+    busy.abort_all();
+}
+
+#[tokio::test]
+async fn a_user_name_belongs_to_one_identity_until_it_is_released() {
+    let idp = Idp::start().await;
+    for (label, storage) in storages().await {
+        let h = H::start(storage, &idp, &Opts::default()).await;
+        let other = |name: &str| User {
+            sub: "somebody-else".into(),
+            ..user(name, &[])
+        };
+        let unbound = h.login(&idp, Some(user("nobody", &[])), "/ui/").await;
+        assert!(unbound.location.ends_with("loginError=no_access"));
+        let first = h.login(&idp, Some(user("carol", &[])), "/ui/").await;
+        let session = first.session.expect("the first one gets the name");
+        let second = h.login(&idp, Some(other("carol")), "/ui/").await;
+        assert!(
+            second.location.ends_with("loginError=identity_conflict"),
+            "{label}: {}",
+            second.location
+        );
+        assert!(second.session.is_none());
+        let token = |sub: &str| {
+            idp.jwt(&json!({
+                "iss": idp.issuer(), "aud": API_AUDIENCE, "sub": sub,
+                "preferred_username": "carol", "iat": now(), "exp": now() + 300
+            }))
+        };
+        let (mine, theirs) = (token("sub-carol"), token("somebody-else"));
+        assert_eq!(h.bearer(Method::GET, "/stubs", &mine, None).await.0, 200);
+        let (st, v) = h.bearer(Method::GET, "/stubs", &theirs, None).await;
+        assert_eq!(st, 403, "{label}: {v}");
+        let (st, _) = h
+            .bearer(Method::DELETE, "/users/carol/identity", &mine, None)
+            .await;
+        assert_eq!(st, 403, "{label}: only an administrator releases names");
+        let (st, v) = h
+            .bearer(Method::DELETE, "/users/carol/identity", ADMIN, None)
+            .await;
+        assert_eq!((st, &v["released"]), (200, &json!(true)), "{label}");
+        let (st, _) = h
+            .with_session(Method::GET, "/stubs", &session, false, None)
+            .await;
+        assert_eq!(st, 401, "{label}: the sessions of the name end");
+        let second = h.login(&idp, Some(other("carol")), "/ui/").await;
+        assert!(second.session.is_some(), "{label}: the name is free");
+        assert_eq!(h.bearer(Method::GET, "/stubs", &mine, None).await.0, 403);
+        assert_eq!(h.bearer(Method::GET, "/stubs", &theirs, None).await.0, 200);
+    }
 }

@@ -956,10 +956,17 @@ async fn revocation_is_a_flag_and_expired_tokens_are_not_revoked() {
         assert!(!o.revoked, "{name}");
         let mut child = api_token("child", &"9".repeat(64), chrono::Duration::days(1));
         child.parent_id = Some(soon.id);
+        assert!(
+            !s.create(&child, now).await.unwrap(),
+            "{name}: a revoked token creates no others"
+        );
+        let parent = api_token("parent", &"8".repeat(64), chrono::Duration::days(1));
+        assert!(s.create(&parent, now).await.unwrap(), "{name}");
+        child.parent_id = Some(parent.id);
         assert!(s.create(&child, now).await.unwrap(), "{name}");
         assert_eq!(
             s.get(child.id).await.unwrap().unwrap().parent_id,
-            Some(soon.id),
+            Some(parent.id),
             "{name}"
         );
     }

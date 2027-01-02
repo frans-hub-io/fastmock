@@ -109,7 +109,16 @@ struct H {
 
 impl H {
     async fn start(storage: StorageKind, ttl: Option<Duration>) -> H {
+        Self::start_with(storage, ttl, |_| {}).await
+    }
+
+    async fn start_with(
+        storage: StorageKind,
+        ttl: Option<Duration>,
+        edit: impl FnOnce(&mut Config),
+    ) -> H {
         let mut cfg = Config::for_tests(storage, static_tokens());
+        edit(&mut cfg);
         cfg.plugins = Some(vec![]);
         if let Some(t) = ttl {
             cfg.token_cache_ttl = t;
@@ -1088,5 +1097,75 @@ async fn a_first_token_reaches_other_replicas_within_the_cache_ttl() {
             created.elapsed()
         );
         tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+}
+
+#[tokio::test]
+async fn limits_and_revocation_by_creator() {
+    for (name, storage) in storages().await {
+        let h = H::start_with(storage, None, |c| {
+            c.token_limits = fastmock_core::TokenLimits {
+                active: 100,
+                per_creator: 3,
+                per_space: 100,
+                per_hour: 5,
+            };
+        })
+        .await;
+        let new = |n: &str| json!({"name": n, "role": "admin", "global": true});
+        let (first, first_id) = h.create(ADMIN, new("t1")).await;
+        let (second, second_id) = h.create(&first, new("t2")).await;
+        let (_, third_id) = h.create(&second, new("t3")).await;
+        for by in [ADMIN, &second] {
+            let (st, v) = h.call(Method::POST, "/tokens", by, Some(new("t4"))).await;
+            assert_eq!(st, 409, "{name}: {v}");
+            assert!(v["error"].as_str().unwrap().contains("MAX_PER_CREATOR"));
+        }
+        let made = h.ok(Method::GET, "/tokens?createdBy=t1", ADMIN, None).await;
+        assert_eq!(names(&made), ["t2"], "{name}");
+        let (st, _) = h.call(Method::DELETE, "/tokens", ADMIN, None).await;
+        assert_eq!(st, 400, "{name}: createdBy is required");
+        let by = made["tokens"][0]["createdBy"].clone();
+        assert_eq!(by, "t1");
+        let owner = h.ok(Method::GET, "/tokens", ADMIN, None).await["tokens"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|t| t["name"] == "t1")
+            .unwrap()["createdBy"]
+            .as_str()
+            .unwrap()
+            .to_string();
+        let gone = h
+            .ok(
+                Method::DELETE,
+                &format!("/tokens?createdBy={owner}"),
+                ADMIN,
+                None,
+            )
+            .await;
+        assert_eq!(gone["revoked"], json!([first_id, second_id, third_id]));
+        assert_eq!(gone["skipped"], 0);
+        for t in [&first, &second] {
+            assert_eq!(h.status_of(t).await, 401, "{name}");
+        }
+        h.create(ADMIN, new("t4")).await;
+        h.create(ADMIN, new("t5")).await;
+        let (st, v) = h
+            .call(Method::POST, "/tokens", ADMIN, Some(new("t6")))
+            .await;
+        assert_eq!(st, 429, "{name}: {v}");
+    }
+}
+
+#[tokio::test]
+async fn creations_at_the_same_time_keep_the_limit() {
+    for (name, storage) in storages().await {
+        let h = H::start_with(storage, None, |c| c.token_limits.per_creator = 5).await;
+        let new = |i: usize| json!({"name": format!("p{i}"), "role": "viewer", "global": true});
+        let all = (0..20).map(|i| h.call(Method::POST, "/tokens", ADMIN, Some(new(i))));
+        let got = futures::future::join_all(all).await;
+        let made = got.iter().filter(|(st, _)| *st == 201).count();
+        assert_eq!(made, 5, "{name}: {got:?}");
     }
 }

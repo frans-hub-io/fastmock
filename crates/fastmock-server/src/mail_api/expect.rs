@@ -18,13 +18,13 @@ use fastmock_mail::{
     CompiledMailMatch, MailMatch, MailService, MatchView, ParseLimits, ParsedMail,
 };
 use serde::{Deserialize, Serialize};
-use tokio::sync::Semaphore;
 use uuid::Uuid;
 
 use super::{ActiveGuard, blocking, service, shutting_down};
 use crate::access::Permission;
 use crate::admin::{ApiError, ApiResult, ErrorBody, bad};
 use crate::auth::Principal;
+use crate::scan_limit::{ScanLimiter, ScanPermit};
 use crate::spaces::{self, SpaceQuery};
 use crate::state::AppState;
 
@@ -38,8 +38,8 @@ pub const MAX_SCAN: usize = 10_000;
 const PAGE: usize = 200;
 const MAX_NEAR_MISSES: usize = 5;
 /// Waits and verifications that read stored messages at the same time, per process.
-static SCANS: Semaphore = Semaphore::const_new(4);
-const SCAN_QUEUE_WAIT: Duration = Duration::from_secs(5);
+static SCANS: std::sync::LazyLock<ScanLimiter> =
+    std::sync::LazyLock::new(|| ScanLimiter::shared(4));
 
 /// Whether a match looks at the bodies or header fields, which only the raw message has.
 fn needs_body(m: &MailMatch) -> bool {
@@ -137,15 +137,14 @@ impl Matcher {
     }
 }
 
-async fn scan_permit() -> ApiResult<tokio::sync::SemaphorePermit<'static>> {
-    match tokio::time::timeout(SCAN_QUEUE_WAIT, SCANS.acquire()).await {
-        Ok(Ok(p)) => Ok(p),
-        _ => Err(ApiError(
-            StatusCode::SERVICE_UNAVAILABLE,
-            "too many mail waits and verifications are reading stored messages; retry in a moment"
-                .into(),
-        )),
-    }
+async fn scan_permit(p: &Principal, spaces: &SpaceFilter) -> ApiResult<ScanPermit> {
+    SCANS
+        .turn(
+            p,
+            spaces,
+            "mail waits and verifications are reading stored messages",
+        )
+        .await
 }
 
 /// Stored messages of `spaces` received at or after `since`, oldest first; at most [`MAX_SCAN`].
@@ -310,7 +309,7 @@ pub async fn wait(
         if rescan {
             rescan = false;
             let entries = {
-                let _permit = scan_permit().await?;
+                let _permit = scan_permit(&p, &spaces).await?;
                 stored(&svc, &spaces, since).await?
             };
             for e in entries {
@@ -513,7 +512,7 @@ pub async fn verify(
     let mut count = 0u64;
     let mut misses: Vec<MailNearMiss> = Vec::new();
     {
-        let _permit = scan_permit().await?;
+        let _permit = scan_permit(&p, &spaces).await?;
         for e in stored(&svc, &spaces, b.since).await? {
             let Some((e, failures)) = matcher.failures(&svc, &spaces, &e).await? else {
                 continue;

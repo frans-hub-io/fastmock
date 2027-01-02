@@ -43,6 +43,8 @@ async fn connection<I>(
     let slot = crate::dataplane::FaultSlot::default();
     let armed = slot.clone();
     let svc = tower::service_fn(move |mut req: hyper::Request<Incoming>| {
+        req.extensions_mut()
+            .insert(axum::extract::ConnectInfo(peer));
         if let Some(fp) = &fingerprint {
             req.extensions_mut().insert(ClientCert(fp.clone()));
         }
