@@ -840,3 +840,163 @@ async fn requests_without_a_body_do_not_hold_the_body_budget() {
     let big = chunked(&addr, 2 * 1024 * 1024).await;
     assert!(big.starts_with("HTTP/1.1 413"), "{big}");
 }
+
+#[tokio::test]
+async fn secrets_are_masked_wherever_request_data_is_shown() {
+    let h = Harness::start(config()).await;
+    let target = echo_server().await;
+    let secret = "Hunter2-in-clear";
+    let stub = json!({
+        "name": "orders",
+        "request": {
+            "method": "POST", "urlPath": "/orders",
+            "query": {"access_token": {"equalTo": secret}},
+            "headers": {"X-ClientSecret": {"equalTo": secret}},
+            "body": [{"equalToJson": {"user": {"password": secret}, "n": 1}}]
+        },
+        "response": {"status": 200, "headers": {"Location": format!("https://u:{secret}@a.example.com/?token={secret}#access_token={secret}")}},
+        "callbacks": [{"url": format!("{target}/cb?token={secret}&id=7"), "headers": {"X-SecretKey": secret}, "jsonBody": {"refreshToken": secret}}]
+    });
+    let (st, v) = h
+        .call(EDITOR, reqwest::Method::POST, "/stubs", Some(stub))
+        .await;
+    assert_eq!(st, 201, "{v}");
+    let r = h
+        .http
+        .post(format!("{}/orders?access_token={secret}", h.data))
+        .header("X-ClientSecret", secret)
+        .json(&json!({"user": {"password": secret}, "n": 1}))
+        .send()
+        .await;
+    assert!(r.is_ok());
+    let r = h
+        .http
+        .post(format!("{}/login", h.data))
+        .header("content-type", "application/x-www-form-urlencoded")
+        .body(format!("user%5Bpassword%5D={secret}&user%5Bname%5D=ann"))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(r.status(), 404);
+    let t0 = Instant::now();
+    while h.journal_count().await < 2 {
+        assert!(t0.elapsed() < Duration::from_secs(5));
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    for path in ["/stubs", "/export", "/requests", "/callbacks", "/audit"] {
+        let who = if path == "/audit" { ADMIN } else { VIEWER };
+        let (st, v) = h.call(who, reqwest::Method::GET, path, None).await;
+        assert_eq!(st, 200, "{path}");
+        let text = v.to_string();
+        assert!(!text.contains(secret), "{path}: {text}");
+        assert!(text.contains("***") || path == "/audit", "{path}: {text}");
+    }
+    let (_, v) = h
+        .call(VIEWER, reqwest::Method::GET, "/callbacks", None)
+        .await;
+    assert!(
+        v["callbacks"][0]["url"]
+            .as_str()
+            .unwrap()
+            .ends_with("/cb?token=***&id=7"),
+        "{v}"
+    );
+}
+
+#[tokio::test]
+async fn recorded_stubs_hold_no_secret_and_still_replay() {
+    let h = Harness::start(config()).await;
+    let target = echo_server().await;
+    for base in [format!("{target}/?sig=Hunter2"), target.clone()] {
+        let (st, v) = h
+            .call(
+                EDITOR,
+                reqwest::Method::POST,
+                "/recordings/start",
+                Some(json!({"targetBaseUrl": base, "tag": "rec", "requestHeaders": ["x-clientsecret"]})),
+            )
+            .await;
+        assert_eq!(st, 200, "{v}");
+        assert!(!v.to_string().contains("Hunter2"), "{v}");
+    }
+    let send = |path: &str, ct: &'static str, body: String| {
+        h.http
+            .post(format!("{}{path}", h.data))
+            .header("content-type", ct)
+            .header("X-ClientSecret", "Hunter2")
+            .body(body)
+            .send()
+    };
+    let form = "application/x-www-form-urlencoded";
+    let requests = |s: &str| {
+        [
+            (
+                "/form",
+                form,
+                format!("user%5Bpassword%5D={s}&user%5Bname%5D=ann"),
+            ),
+            (
+                "/json",
+                "application/json",
+                json!({"user": {"password": s, "name": "ann"}}).to_string(),
+            ),
+            (
+                "/xml",
+                "text/xml",
+                format!("<login><password>{s}</password><name>ann</name></login>"),
+            ),
+        ]
+    };
+    for (path, ct, body) in requests("Hunter2") {
+        let r = send(&format!("{path}?token=Hunter2"), ct, body)
+            .await
+            .unwrap();
+        assert_eq!(r.status(), 200, "{path}");
+    }
+    let (_, v) = h
+        .call(ADMIN, reqwest::Method::POST, "/recordings/stop", None)
+        .await;
+    assert_eq!(v["recordedStubs"], 3, "{v}");
+    let (_, v) = h.call(ADMIN, reqwest::Method::GET, "/stubs", None).await;
+    for s in v["stubs"].as_array().unwrap() {
+        let matcher = s["request"].to_string();
+        assert!(!matcher.contains("Hunter2"), "{matcher}");
+    }
+    for (path, ct, body) in requests("another-value") {
+        let r = send(&format!("{path}?token=other"), ct, body.clone())
+            .await
+            .unwrap();
+        assert_eq!(r.status(), 200, "{path} replays with another secret");
+        let r = send(
+            &format!("{path}?token=other"),
+            ct,
+            body.replace("ann", "bob"),
+        )
+        .await
+        .unwrap();
+        assert_eq!(r.status(), 404, "{path}: the other parts still count");
+    }
+}
+
+#[tokio::test]
+async fn metrics_name_stubs_only_when_allowed() {
+    for names in [false, true] {
+        let mut cfg = config();
+        cfg.metrics_names = names;
+        let h = Harness::start(cfg).await;
+        let stub = format!("metric-names-{names}");
+        let (st, _) = h
+            .call(
+                EDITOR,
+                reqwest::Method::POST,
+                "/stubs",
+                Some(json!({"name": stub, "request": {"urlPath": "/m"}, "response": {"status": 200}})),
+            )
+            .await;
+        assert_eq!(st, 201);
+        h.http.get(format!("{}/m", h.data)).send().await.unwrap();
+        let text = prom().render();
+        assert!(text.contains("fastmock_stub_hits_total"));
+        assert_eq!(text.contains(&stub), names);
+    }
+}

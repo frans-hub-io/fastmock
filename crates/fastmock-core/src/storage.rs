@@ -44,6 +44,11 @@ pub trait JournalStore: Send + Sync {
     async fn count(&self, filter: &JournalFilter) -> StoreResult<i64>;
     async fn clear(&self, spaces: &SpaceFilter) -> StoreResult<u64>;
     async fn purge_older_than(&self, at: DateTime<Utc>) -> StoreResult<u64>;
+    /// Deletes the oldest entries of every space whose journal grew past `max_bytes`; a store that
+    /// bounds itself has nothing to do.
+    async fn purge_over(&self, _max_bytes: u64) -> StoreResult<u64> {
+        Ok(0)
+    }
     async fn get(&self, id: i64) -> StoreResult<Option<JournalEntry>> {
         let all = self
             .query(&JournalFilter {
@@ -217,15 +222,145 @@ impl ApiToken {
     }
 }
 
+/// How many managed tokens there may be at a time, and how many one creator may create per hour. A token
+/// that a managed token created counts for the creator of the first token of the chain.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct TokenLimits {
+    pub active: u32,
+    pub per_creator: u32,
+    /// Tokens granted in a space by name.
+    pub per_space: u32,
+    pub per_hour: u32,
+}
+
+impl Default for TokenLimits {
+    fn default() -> Self {
+        Self {
+            active: 5_000,
+            per_creator: 1_000,
+            per_space: 1_000,
+            per_hour: 500,
+        }
+    }
+}
+
+/// The result of creating a managed token.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum TokenCreated {
+    Created,
+    /// An active token has the name.
+    NameTaken,
+    /// The token that creates this one is no longer active.
+    ParentInactive,
+    /// A limit of [`TokenLimits`] is reached.
+    Full(TokenLimit),
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum TokenLimit {
+    Active,
+    Creator(String),
+    Space(String),
+    /// The creator created too many tokens in the last hour.
+    Hour(String),
+}
+
+/// What the limits need to know about a stored token.
+#[derive(Clone, Debug)]
+pub struct TokenUse {
+    pub id: Uuid,
+    pub parent_id: Option<Uuid>,
+    pub created_by: String,
+    pub spaces: Vec<String>,
+    pub active: bool,
+    /// Created within the last hour.
+    pub recent: bool,
+}
+
+impl TokenUse {
+    pub fn of(t: &ApiToken, now: DateTime<Utc>) -> Self {
+        Self {
+            id: t.id,
+            parent_id: t.parent_id,
+            created_by: t.created_by.clone(),
+            spaces: t.spaces.clone(),
+            active: t.status(now) == ApiTokenStatus::Active,
+            recent: t.created_at > now - chrono::Duration::hours(1),
+        }
+    }
+}
+
+impl TokenLimits {
+    /// The limit that one more token would exceed, given every token that is active or recent.
+    pub fn exceeded(&self, stored: &[TokenUse], new: &ApiToken) -> Option<TokenLimit> {
+        let by_id: std::collections::HashMap<Uuid, &TokenUse> =
+            stored.iter().map(|t| (t.id, t)).collect();
+        let root = |created_by: &str, parent: Option<Uuid>| {
+            let mut name = created_by.to_string();
+            let mut next = parent;
+            for _ in 0..stored.len() {
+                let Some(t) = next.and_then(|id| by_id.get(&id)) else {
+                    break;
+                };
+                name.clone_from(&t.created_by);
+                next = t.parent_id;
+            }
+            name
+        };
+        let full = |n: usize, max: u32| n >= max as usize;
+        if full(stored.iter().filter(|t| t.active).count(), self.active) {
+            return Some(TokenLimit::Active);
+        }
+        for s in new.spaces.iter().filter(|s| *s != "*") {
+            let n = stored
+                .iter()
+                .filter(|t| t.active && t.spaces.contains(s))
+                .count();
+            if full(n, self.per_space) {
+                return Some(TokenLimit::Space(s.clone()));
+            }
+        }
+        let creator = root(&new.created_by, new.parent_id);
+        let own: Vec<&TokenUse> = stored
+            .iter()
+            .filter(|t| root(&t.created_by, t.parent_id) == creator)
+            .collect();
+        if full(own.iter().filter(|t| t.active).count(), self.per_creator) {
+            return Some(TokenLimit::Creator(creator));
+        }
+        if full(own.iter().filter(|t| t.recent).count(), self.per_hour) {
+            return Some(TokenLimit::Hour(creator));
+        }
+        None
+    }
+}
+
 #[async_trait]
 pub trait TokenStore: Send + Sync {
-    /// Stores a new token. Returns false when an active token already has the name; expired tokens with
-    /// the name are retired first, so the name can be reused.
-    async fn create(&self, token: &ApiToken, now: DateTime<Utc>) -> StoreResult<bool>;
+    /// Stores a new token when `limits` allow one more. Expired tokens with the name are retired first, so
+    /// the name can be reused. Of creations at the same time, each sees the ones before it.
+    async fn create_within(
+        &self,
+        token: &ApiToken,
+        now: DateTime<Utc>,
+        limits: &TokenLimits,
+    ) -> StoreResult<TokenCreated>;
+    /// Stores a new token without a limit; false when it was not stored.
+    async fn create(&self, token: &ApiToken, now: DateTime<Utc>) -> StoreResult<bool> {
+        let any = TokenLimits {
+            active: u32::MAX,
+            per_creator: u32::MAX,
+            per_space: u32::MAX,
+            per_hour: u32::MAX,
+        };
+        Ok(self.create_within(token, now, &any).await? == TokenCreated::Created)
+    }
     async fn get(&self, id: Uuid) -> StoreResult<Option<ApiToken>>;
     async fn by_hash(&self, sha256: &str) -> StoreResult<Option<ApiToken>>;
     /// Every stored token, newest first.
     async fn list(&self) -> StoreResult<Vec<ApiToken>>;
+    /// The tokens that one of `parents` created, whatever their status.
+    async fn children_of(&self, parents: &[Uuid]) -> StoreResult<Vec<ApiToken>>;
     /// Marks the token revoked; false when it does not exist, is already revoked or retired, or has
     /// expired by `at`.
     async fn revoke(&self, id: Uuid, at: DateTime<Utc>) -> StoreResult<bool>;
@@ -238,6 +373,8 @@ pub trait TokenStore: Send + Sync {
     async fn count_active(&self, now: DateTime<Utc>) -> StoreResult<i64>;
     /// Deletes tokens revoked or expired before `at`.
     async fn purge_inactive_before(&self, at: DateTime<Utc>) -> StoreResult<u64>;
+    /// Deletes the oldest revoked and expired tokens until `keep` of them are left.
+    async fn purge_inactive_over(&self, keep: u32, now: DateTime<Utc>) -> StoreResult<u64>;
 }
 
 #[derive(Clone, Debug, Default)]

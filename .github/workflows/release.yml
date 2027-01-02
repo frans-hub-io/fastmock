@@ -29,7 +29,21 @@ jobs:
             deploy/helm/fastmock/Chart.yaml
             deploy/helm/fastmock-operator/Chart.yaml
             docs/release-notes.md
+            .github/scripts/check-unpublished.sh
           sparse-checkout-cone-mode: false
+      - name: check that the commit is on main
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          status=$(gh api "repos/$GITHUB_REPOSITORY/compare/main...$GITHUB_SHA" --jq .status)
+          case "$status" in
+            behind|identical) ;;
+            *)
+              echo "::error::$GITHUB_SHA is not on main ($status)"
+              exit 1
+              ;;
+          esac
       - name: check the tag
         id: version
         env:
@@ -61,6 +75,10 @@ jobs:
             *) prerelease=false ;;
           esac
           printf 'version=%s\nprerelease=%s\n' "$version" "$prerelease" >> "$GITHUB_OUTPUT"
+      - name: check that no other commit published this version
+        env:
+          VERSION: ${{ steps.version.outputs.version }}
+        run: bash .github/scripts/check-unpublished.sh "$VERSION" "$GITHUB_SHA" fastmock fastmock-operator
 
   build:
     needs: version
@@ -187,6 +205,17 @@ jobs:
             type=semver,pattern={{version}}
             type=semver,pattern={{major}}.{{minor}},enable=${{ needs.version.outputs.prerelease == 'false' }}
             type=raw,value=latest,enable=${{ needs.version.outputs.prerelease == 'false' }}
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+          path: src
+          sparse-checkout: .github/scripts/check-unpublished.sh
+          sparse-checkout-cone-mode: false
+      - name: check again that no other commit published this version
+        env:
+          VERSION: ${{ needs.version.outputs.version }}
+          IMAGE: ${{ matrix.image }}
+        run: bash src/.github/scripts/check-unpublished.sh "$VERSION" "$GITHUB_SHA" "$IMAGE"
       - name: create the multi-arch manifest
         working-directory: ${{ runner.temp }}/digests
         env:

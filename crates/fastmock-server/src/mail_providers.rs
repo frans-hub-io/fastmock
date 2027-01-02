@@ -6,12 +6,13 @@ use std::collections::BTreeSet;
 use std::time::Duration;
 
 use axum::Router;
-use axum::body::{Body, to_bytes};
+use axum::body::{Body, Bytes, to_bytes};
 use axum::extract::{FromRequest, OriginalUri, Request, State};
 use axum::http::{HeaderName, HeaderValue, StatusCode};
 use axum::response::{IntoResponse, Response};
 use fastmock_core::mail::{Envelope, MailSource};
 use fastmock_mail::chaos::{ChaosEffect, area_key};
+use fastmock_mail::providers::build::Room;
 use fastmock_mail::providers::{
     self, Fail, FormPart, Op, Parsed, Provider, Reply, failure, path_failure,
 };
@@ -30,6 +31,8 @@ const MAX_FORM_PARTS: usize = 10_000;
 const IDEMPOTENCY_TTL: Duration = Duration::from_secs(24 * 3600);
 /// How long a key is reserved while its first request is processed.
 const IDEMPOTENCY_PENDING: Duration = Duration::from_secs(120);
+/// Bodies up to this size are part of the share of their request.
+const SMALL_BODY: usize = 64 * 1024;
 const PENDING: &str = "pending";
 
 /// The space a provider request stored into, for the request journal.
@@ -148,7 +151,7 @@ pub fn gunzip(data: &[u8], limit: usize) -> Result<Vec<u8>, String> {
 
 async fn read_form(
     parts: &axum::http::request::Parts,
-    body: &[u8],
+    body: &Bytes,
     media: Option<&str>,
 ) -> Result<Vec<FormPart>, Fail> {
     match media {
@@ -165,7 +168,7 @@ async fn read_form(
             Ok(v)
         }
         Some("multipart/form-data") => {
-            let mut req = Request::new(Body::from(body.to_vec()));
+            let mut req = Request::new(Body::from(body.clone()));
             *req.headers_mut() = parts.headers.clone();
             req.headers_mut().remove("content-encoding");
             let extract = tower::Layer::layer(
@@ -295,7 +298,14 @@ async fn call(
     body: Body,
 ) -> Answer {
     let space = area.map(String::from);
-    let fail = |f: Fail| Answer(to_response(failure(op, &f), space.clone()));
+    let client = crate::conn::client(&app.budget);
+    let room = Room::new(&client);
+    let fail = |f: Fail| {
+        if room.busy() {
+            return Answer(crate::dataplane::server_busy());
+        }
+        Answer(to_response(failure(op, &f), space.clone()))
+    };
     let body = match to_bytes(body, app.cfg.max_body_bytes).await {
         Ok(b) => b,
         Err(_) => return fail(Fail::invalid("the request body could not be read")),
@@ -310,13 +320,13 @@ async fn call(
             )
         })
         .collect();
-    let body: Vec<u8> = match providers::header(&headers, "content-encoding")
+    let body: Bytes = match providers::header(&headers, "content-encoding")
         .map(|e| e.trim().to_ascii_lowercase())
     {
-        None => body.to_vec(),
-        Some(e) if e.is_empty() || e == "identity" => body.to_vec(),
+        None => body,
+        Some(e) if e.is_empty() || e == "identity" => body,
         Some(e) if e == "gzip" || e == "x-gzip" => match gunzip(&body, app.cfg.max_body_bytes) {
-            Ok(b) => b,
+            Ok(b) => b.into(),
             Err(m) if m.contains("too large") => return fail(Fail::TooLarge),
             Err(m) => return fail(Fail::invalid(m)),
         },
@@ -326,6 +336,19 @@ async fn call(
                 e.chars().take(32).collect::<String>()
             )));
         }
+    };
+    // The decoded and the built message, next to the copies the request itself counts.
+    let decoded = body.len().saturating_mul(2);
+    let most = client.most().saturating_sub(decoded.saturating_mul(2));
+    let Ok(_decoded) = client
+        .hold(if decoded > SMALL_BODY {
+            decoded.min(most)
+        } else {
+            0
+        })
+        .await
+    else {
+        return Answer(crate::dataplane::server_busy());
     };
     let media = providers::media_type(&headers);
     let form = if op.takes_form() {
@@ -342,6 +365,7 @@ async fn call(
         body: &body,
         form: &form,
         max_bytes: mail.config.max_message_bytes,
+        room: Some(&room),
     };
     let key = match providers::credential(op, &request) {
         Ok(k) => k,
@@ -455,6 +479,9 @@ async fn call(
         let Ok(m) = item else {
             continue;
         };
+        let mut raw = std::mem::take(&mut m.raw);
+        raw.shrink_to_fit();
+        let size = raw.len();
         let mut inc = Incoming::new(
             MailSource::Provider,
             Envelope {
@@ -462,12 +489,14 @@ async fn call(
                 rcpt_to: m.rcpt_to.clone(),
                 ..Default::default()
             },
-            m.raw.clone(),
+            raw,
         );
         inc.provider = Some(provider.name().to_string());
         inc.provider_extras = Some(m.extras.clone());
         inc.destination = destination.clone();
-        match mail.accept(inc).await {
+        let stored = mail.accept(inc).await;
+        room.give(size);
+        match stored {
             Ok(entries) => {
                 for e in &entries {
                     stored_spaces.insert(e.space.clone());

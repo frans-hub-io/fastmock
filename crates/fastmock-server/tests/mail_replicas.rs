@@ -54,6 +54,7 @@ async fn replica(storage: &StorageKind, max_messages: usize) -> Arc<MailService>
     std::fs::write(&access, ACCESS).unwrap();
     let mut cfg = Config::for_tests(storage.clone(), vec![]);
     cfg.auth_disabled = true;
+    cfg.metrics_names = true;
     cfg.plugins = Some(vec![]);
     cfg.access_file = Some(access);
     let mut mail = MailConfig::default();

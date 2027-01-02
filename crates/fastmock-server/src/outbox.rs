@@ -52,7 +52,12 @@ impl SpaceEgress {
 #[derive(Clone, Debug, Default)]
 pub struct EgressPolicy {
     pub allowed_hosts: Vec<String>,
+    /// Ranges of `FASTMOCK_CALLBACK_DENIED_CIDRS`.
     pub denied: Vec<IpNet>,
+    /// Ranges that are closed by default, and the addresses `FASTMOCK_CALLBACK_OPEN_BUILTIN_CIDRS`
+    /// takes out of them.
+    pub builtin: Vec<IpNet>,
+    pub open: Vec<IpNet>,
     /// The space the call is made for and its egress list; the destination must match it as well.
     pub space: Option<(String, Arc<SpaceEgress>)>,
     /// The scheme, host or port came from a template: private addresses are reachable only for hosts
@@ -155,9 +160,15 @@ impl EgressPolicy {
         Self {
             allowed_hosts,
             denied,
-            space: None,
-            templated_host: false,
+            ..Self::default()
         }
+    }
+
+    /// This policy with the ranges that are closed by default, except for the addresses in `open`.
+    pub fn with_builtin(mut self, builtin: Vec<IpNet>, open: Vec<IpNet>) -> Self {
+        self.builtin = builtin;
+        self.open = open;
+        self
     }
 
     /// This policy for a call made for `space` with its egress list, and for a destination that came
@@ -166,6 +177,8 @@ impl EgressPolicy {
         Self {
             allowed_hosts: self.allowed_hosts.clone(),
             denied: self.denied.clone(),
+            builtin: self.builtin.clone(),
+            open: self.open.clone(),
             space,
             templated_host,
         }
@@ -176,22 +189,26 @@ impl EgressPolicy {
         self.allowed_hosts.is_empty() || host_in(&self.allowed_hosts, host)
     }
 
-    /// The address is outside `FASTMOCK_CALLBACK_DENIED_CIDRS` (in all its IPv4 forms).
+    /// The address is outside `FASTMOCK_CALLBACK_DENIED_CIDRS` and the built-in ranges (in all its IPv4
+    /// forms).
     pub fn ip_allowed(&self, ip: IpAddr) -> bool {
         if ip.is_unspecified() || ip.is_multicast() {
             return false;
         }
-        candidates(ip)
-            .iter()
-            .all(|c| !c.is_unspecified() && !self.denied.iter().any(|n| n.contains(c)))
+        let open = self.open.iter().any(|n| n.contains(&ip));
+        candidates(ip).iter().all(|c| {
+            (open || (!c.is_unspecified() && !self.builtin.iter().any(|n| n.contains(c))))
+                && !self.denied.iter().any(|n| n.contains(c))
+        })
     }
 
     /// Checks one address `host` resolved to (or the address in the URL): the denied ranges, the egress
-    /// list of the space, and the private ranges for hosts that came from a template.
+    /// list of the space, and the private ranges for hosts that came from a template. The reason does not
+    /// name an address that only DNS gave; the log does.
     pub fn addr_check(&self, host: &str, ip: IpAddr) -> Result<(), String> {
         if !self.ip_allowed(ip) {
             return Err(format!(
-                "address {ip} is denied by FASTMOCK_CALLBACK_DENIED_CIDRS"
+                "address {ip} is denied by FASTMOCK_CALLBACK_DENIED_CIDRS or the built-in ranges"
             ));
         }
         if let Some((name, rules)) = &self.space
@@ -199,16 +216,14 @@ impl EgressPolicy {
             && !rules.host_listed(host)
             && !rules.ip_listed(ip)
         {
-            return Err(format!(
-                "{host} ({ip}) is not in the egress list of space {name}"
-            ));
+            return Err(format!("{host} is not in the egress list of space {name}"));
         }
         if self.templated_host
             && is_private(ip)
             && (self.allowed_hosts.is_empty() || !host_in(&self.allowed_hosts, host))
         {
             return Err(format!(
-                "the host {host} comes from a template and resolves to the private address {ip}; a templated host may reach private addresses only when it is listed in FASTMOCK_CALLBACK_ALLOWED_HOSTS"
+                "the host {host} comes from a template and resolves to a private address; a templated host may reach private addresses only when it is listed in FASTMOCK_CALLBACK_ALLOWED_HOSTS"
             ));
         }
         Ok(())
@@ -226,6 +241,7 @@ impl EgressPolicy {
             match self.addr_check(host, a.ip()) {
                 Ok(()) => allowed.push(a),
                 Err(e) => {
+                    tracing::debug!(%host, address = %a.ip(), reason = %e, "outbound address refused");
                     if first.is_none() && self.ip_allowed(a.ip()) {
                         first = Some(e);
                     }
@@ -234,7 +250,9 @@ impl EgressPolicy {
         }
         if allowed.is_empty() {
             return Err(first.unwrap_or_else(|| {
-                format!("all addresses of {host} are denied by FASTMOCK_CALLBACK_DENIED_CIDRS")
+                format!(
+                    "all addresses of {host} are denied by FASTMOCK_CALLBACK_DENIED_CIDRS or the built-in ranges"
+                )
             }));
         }
         Ok(allowed)
@@ -570,9 +588,10 @@ async fn send(app: &AppState, job: &CallbackJob) -> Result<u16, Failure> {
         status: None,
         retryable: false,
     })?;
-    let mut redacted = url.clone();
-    redacted.set_query(None);
-    tracing::Span::current().record("url.full", redacted.as_str());
+    let mut shown = url.clone();
+    shown.set_query(None);
+    shown.set_fragment(None);
+    tracing::Span::current().record("url.full", app.redactor.url(shown.as_str()));
     let method = reqwest::Method::from_bytes(job.method.as_bytes()).map_err(|_| Failure {
         message: "invalid method".into(),
         status: None,
@@ -655,7 +674,8 @@ async fn send(app: &AppState, job: &CallbackJob) -> Result<u16, Failure> {
     }
 }
 
-fn without_url(e: &reqwest::Error) -> String {
+/// The text of an error and its causes without the URL, which may hold secrets of a caller.
+pub fn without_url(e: &reqwest::Error) -> String {
     let mut s = e.to_string();
     if let Some(u) = e.url() {
         s = s.replace(u.as_str(), "<url>");
@@ -674,13 +694,8 @@ mod tests {
     use super::*;
 
     fn policy(allowed: &[&str]) -> EgressPolicy {
-        EgressPolicy::new(
-            allowed.iter().map(|s| s.to_string()).collect(),
-            crate::config::DEFAULT_DENIED_CIDRS
-                .split(',')
-                .map(|c| c.parse().unwrap())
-                .collect(),
-        )
+        EgressPolicy::new(allowed.iter().map(|s| s.to_string()).collect(), vec![])
+            .with_builtin(crate::config::builtin_denied_cidrs(), vec![])
     }
 
     fn space(
@@ -703,6 +718,43 @@ mod tests {
 
     fn ip(s: &str) -> IpAddr {
         s.parse().unwrap()
+    }
+
+    #[test]
+    fn configured_ranges_come_on_top_of_the_built_in_ones() {
+        let nets = |l: &[&str]| l.iter().map(|n| n.parse().unwrap()).collect::<Vec<IpNet>>();
+        let builtin = crate::config::builtin_denied_cidrs();
+        let p = EgressPolicy::new(vec![], nets(&["10.0.0.0/8"]));
+        let closed = p.clone().with_builtin(builtin.clone(), vec![]);
+        for a in [
+            "10.1.2.3",
+            "127.0.0.1",
+            "::1",
+            "::7f00:1",
+            "::ffff:127.0.0.1",
+            "::ffff:0:127.0.0.1",
+            "64:ff9b::7f00:1",
+            "fec0::1",
+            "169.254.169.254",
+            "168.63.129.16",
+        ] {
+            assert!(!closed.ip_allowed(ip(a)), "{a}");
+        }
+        assert!(closed.ip_allowed(ip("203.0.113.5")));
+        assert!(
+            closed.ip_allowed(ip("64:ff9b::cb00:7105")),
+            "public IPv4 hosts stay reachable through NAT64"
+        );
+        let open = p.with_builtin(
+            builtin,
+            nets(&["127.0.0.0/8", "::1/128", "169.254.20.10/32", "10.0.0.0/8"]),
+        );
+        for a in ["127.0.0.1", "::1", "169.254.20.10"] {
+            assert!(open.ip_allowed(ip(a)), "{a}");
+        }
+        for a in ["169.254.169.254", "10.1.2.3", "0.0.0.0", "::"] {
+            assert!(!open.ip_allowed(ip(a)), "{a}");
+        }
     }
 
     #[test]

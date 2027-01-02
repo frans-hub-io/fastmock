@@ -5,8 +5,9 @@ use axum::body::Body;
 use axum::http::{HeaderMap, HeaderName, HeaderValue, StatusCode};
 use axum::response::{IntoResponse, Response};
 use bytes::Bytes;
+use fastmock_core::budget::Hold;
 use fastmock_core::outbound::blocked_outbound_header;
-use fastmock_core::{ProxyDef, RequestPattern, ResponseDef, StringMatcher, Stub};
+use fastmock_core::{ProxyDef, RequestPattern, ResponseDef, Stub};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use uuid::Uuid;
@@ -36,14 +37,20 @@ pub struct Upstream {
     pub permit: Option<BodyPermit>,
 }
 
-/// Budget permits of a buffered upstream body. The response keeps one copy in its extensions and
+/// The reservation of a buffered response body. The response keeps one copy in its extensions and
 /// one in its body, so the bytes stay charged until the body is written or dropped.
 #[derive(Clone)]
 pub struct BodyPermit {
-    _permit: std::sync::Arc<tokio::sync::OwnedSemaphorePermit>,
+    _hold: std::sync::Arc<Hold>,
 }
 
 impl BodyPermit {
+    pub fn new(hold: Hold) -> Self {
+        Self {
+            _hold: std::sync::Arc::new(hold),
+        }
+    }
+
     pub fn wrap(self, body: Body) -> Body {
         Body::new(Held {
             inner: body,
@@ -175,7 +182,10 @@ pub async fn forward(
         .await
         .map_err(|e| match crate::outbox::egress_denial(&e) {
             Some(m) => format!("blocked by egress policy: {m}"),
-            None => format!("upstream request failed: {e}"),
+            None => format!(
+                "upstream request failed: {}",
+                crate::outbox::without_url(&e)
+            ),
         })?;
     let status = resp.status().as_u16();
     let hdrs: Vec<(String, String)> = resp
@@ -197,42 +207,31 @@ pub async fn forward(
     }
     let mut resp = resp;
     let mut buf = bytes::BytesMut::new();
-    let mut permit: Option<tokio::sync::OwnedSemaphorePermit> = None;
-    let mut charged = 0usize;
-    while let Some(chunk) = resp
-        .chunk()
-        .await
-        .map_err(|e| format!("reading upstream body failed: {e}"))?
-    {
+    let mut hold = crate::conn::client(&app.budget).nothing();
+    while let Some(chunk) = resp.chunk().await.map_err(|e| {
+        format!(
+            "reading upstream body failed: {}",
+            crate::outbox::without_url(&e)
+        )
+    })? {
         if buf.len() + chunk.len() > MAX_UPSTREAM_BODY {
             return Err("upstream body exceeds 16 MiB".into());
         }
         buf.extend_from_slice(&chunk);
-        let need = buf.len().div_ceil(1024);
-        if need > charged {
-            let more = app
-                .body_budget
-                .clone()
-                .try_acquire_many_owned((need - charged) as u32)
-                .map_err(|_| {
-                    metrics::counter!("fastmock_requests_rejected_total", "reason" => "busy")
-                        .increment(1);
-                    BUSY.to_string()
-                })?;
-            charged = need;
-            match permit.as_mut() {
-                Some(p) => p.merge(more),
-                None => permit = Some(more),
-            }
+        let need = buf.len().next_multiple_of(1024);
+        if need > hold.bytes() {
+            hold.grow(need).await.map_err(|_| {
+                metrics::counter!("fastmock_requests_rejected_total", "reason" => "busy")
+                    .increment(1);
+                BUSY.to_string()
+            })?;
         }
     }
     Ok(Upstream {
         status,
         headers: hdrs,
         body: buf.freeze(),
-        permit: permit.map(|p| BodyPermit {
-            _permit: std::sync::Arc::new(p),
-        }),
+        permit: (hold.bytes() > 0).then(|| BodyPermit::new(hold)),
     })
 }
 
@@ -304,6 +303,15 @@ pub struct Recording {
     pub started_at: Option<chrono::DateTime<chrono::Utc>>,
 }
 
+impl Recording {
+    /// The recording as it is shown and logged: secrets in the URLs of its targets are masked.
+    pub fn shown(mut self, r: &crate::redact::Redactor) -> Self {
+        self.target_base_url = r.url(&self.target_base_url);
+        self.grpc_target_base_url = self.grpc_target_base_url.map(|u| r.url(&u));
+        self
+    }
+}
+
 /// Stores a stub recorded from a proxied exchange, unless a request with the same `identity` was recorded
 /// already or the daily limit (`FASTMOCK_RECORDING_MAX_STUBS`) is reached; returns the stored stub.
 pub async fn store_recorded(app: &AppState, identity: &str, stub: Stub) -> Option<Stub> {
@@ -352,8 +360,8 @@ pub async fn store_recorded(app: &AppState, identity: &str, stub: Stub) -> Optio
         Err(e) => {
             metrics::counter!("fastmock_recording_skipped_total", "reason" => "invalid")
                 .increment(1);
-            let path = stub.request.url_path.clone().unwrap_or_default();
-            tracing::warn!(error = %e, path = %path, "recorded exchange could not be stored");
+            let path = stub.request.url_path.as_deref().unwrap_or_default();
+            tracing::warn!(error = %e, path = %app.redactor.path(path), "recorded exchange could not be stored");
             None
         }
     }
@@ -380,45 +388,43 @@ pub fn recorded_stub(
         url_path: Some(path.to_string()),
         ..Default::default()
     };
+    let shown = redactor.path(path);
+    if shown != path {
+        req.url_path = None;
+        req.url_path_pattern = Some(crate::redact::any_masked(&shown));
+    }
     for (k, v) in fastmock_core::request::parse_query(query.unwrap_or("")) {
-        req.query.insert(
-            k,
-            StringMatcher {
-                equal_to: Some(v),
-                ..Default::default()
-            },
-        );
+        let m = redactor.recorded_value(redactor.sensitive_key(&k), &v);
+        req.query.insert(k, m);
     }
     for h in &rec.request_headers {
         if let Some(v) = headers.get(h.as_str()).and_then(|v| v.to_str().ok()) {
-            let sensitive = redactor.sensitive_header(h);
             req.headers.insert(
                 h.to_ascii_lowercase(),
-                StringMatcher {
-                    equal_to: (!sensitive).then(|| v.to_string()),
-                    matches: sensitive.then(|| ".+".to_string()),
-                    ..Default::default()
-                },
+                redactor.recorded_value(redactor.sensitive_header(h), v),
             );
         }
     }
     if !body.is_empty() {
         match serde_json::from_slice::<Value>(body) {
-            Ok(mut v) => {
-                let had_secrets = redactor.strip_sensitive(&mut v);
-                req.body.push(fastmock_core::BodyMatcher {
-                    equal_to_json: Some(v),
-                    ignore_extra_elements: had_secrets,
-                    ..Default::default()
-                })
-            }
+            Ok(v) => req.body.push(redactor.recorded_json(v)),
             Err(_) => {
-                let text = String::from_utf8_lossy(body).into_owned();
-                if redactor.mask_text(&text) == text {
-                    req.body.push(fastmock_core::BodyMatcher {
-                        equal_to: Some(text),
-                        ..Default::default()
-                    })
+                let text = String::from_utf8_lossy(body);
+                let form = headers
+                    .get("content-type")
+                    .and_then(|v| v.to_str().ok())
+                    .is_some_and(|v| {
+                        v.trim_start()
+                            .to_ascii_lowercase()
+                            .starts_with("application/x-www-form-urlencoded")
+                    });
+                if form && redactor.query(&text) != text {
+                    for (k, v) in fastmock_core::request::parse_query(&text) {
+                        let m = redactor.recorded_value(redactor.sensitive_key(&k), &v);
+                        req.form_parameters.insert(k, m);
+                    }
+                } else {
+                    req.body.extend(redactor.recorded_text(&text));
                 }
             }
         }

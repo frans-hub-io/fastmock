@@ -11,7 +11,7 @@ use uuid::Uuid;
 
 use crate::admin::{ApiResult, ErrorBody, audit_event, bad, refresh, valid_tag};
 use crate::auth::Principal;
-use crate::journal_api::{SCAN_WINDOW, compile_pattern, entry_matches};
+use crate::journal_api::{SCAN_WINDOW, compile_pattern, entry_matches, read_entries, scan_turn};
 use crate::state::AppState;
 
 pub fn routes() -> Router<AppState> {
@@ -152,6 +152,13 @@ pub fn build_stubs(
                 e.id
             ));
         }
+        if e.response_body.contains(crate::redact::MASK) {
+            warnings.push(format!(
+                "request {}: the journal masks secrets, so the stub answers with {} in their place; edit its response when clients need a value",
+                e.id,
+                crate::redact::MASK
+            ));
+        }
         if e.body.starts_with("[binary ") || e.response_body.starts_with("[binary ") {
             warnings.push(format!(
                 "request {}: binary bodies are not kept in the journal; the stub has a placeholder body",
@@ -226,11 +233,12 @@ pub fn build_stubs(
 #[utoipa::path(
     post, path = "/__admin/recordings/snapshot", tag = "recordings", operation_id = "snapshotRecording",
     summary = "Turn journal entries into stubs (WireMock snapshot)",
-    description = "Selects journal entries (newest 10000 passing `source`, `since`, `matched`; then `ids` and `request`), oldest first, and converts each distinct request into a stub with the recorded status and body. The journal keeps redacted, size-limited bodies, so secrets never reach the generated stubs; truncated bodies are reported as warnings.",
+    description = "Selects journal entries (newest 10000 passing `source`, `since`, `matched`; then `ids` and `request`), oldest first, and converts each distinct request into a stub with the recorded status and body. The journal keeps redacted, size-limited bodies, so secrets never reach the generated stubs: masked parts of a request match any value, masked parts of a response are replayed as `***`. Masked and truncated bodies are reported as warnings.",
     request_body(content = SnapshotBody, example = json!({"filters": {"request": {"urlPathPattern": "/api/.*"}, "since": "2026-01-01T00:00:00Z"}, "captureHeaders": ["accept"], "repeatsAsScenarios": true, "persist": true, "outputFormat": "IDS", "tag": "snap-1"})),
     responses(
         (status = 200, description = "Generated stubs", body = SnapshotResult),
         (status = 400, description = "Invalid filters or a generated stub is invalid", body = ErrorBody),
+        (status = 503, description = "Too many journal scans are running, or the scan exceeded FASTMOCK_JOURNAL_SCAN_TIMEOUT", body = ErrorBody),
         (status = 401, description = "Missing or invalid token", body = ErrorBody),
         (status = 403, description = "Requires the editor role", body = ErrorBody),
     ),
@@ -261,7 +269,8 @@ pub async fn snapshot(
         limit: Some(SCAN_WINDOW),
         ..Default::default()
     };
-    let mut entries = app.stores.journal.query(&f).await?;
+    let _turn = scan_turn(&app, "snapshot", &p, &f.spaces).await?;
+    let mut entries = read_entries(&app, &f).await?;
     if let Some(ids) = &b.filters.ids {
         let set: std::collections::HashSet<i64> = ids.iter().copied().collect();
         entries.retain(|e| set.contains(&e.id));

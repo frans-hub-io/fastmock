@@ -55,15 +55,55 @@ pub fn hops_from(value: Option<&str>) -> u32 {
 
 /// True when the scheme, host or port of a URL template can come from a template expression, so the
 /// destination depends on the request: the static text before the first `{{` must hold the whole
-/// authority, ended by `/`, `?` or `#`.
+/// authority, ended by `/`, `?` or `#`. URL parsers also skip extra slashes and take `\` for a slash, so
+/// an empty authority or one with such characters counts as templated.
 pub fn host_is_templated(template: &str) -> bool {
     let Some(i) = template.find("{{") else {
         return false;
     };
     match template[..i].split_once("://") {
-        Some((_, rest)) => !rest.contains(['/', '?', '#']),
+        Some((_, rest)) => match rest.find(['/', '?', '#']) {
+            Some(0) | None => true,
+            Some(end) => rest[..end]
+                .chars()
+                .any(|c| c == '\\' || c.is_whitespace() || c.is_control()),
+        },
         None => true,
     }
+}
+
+/// True when `rendered` goes to another place than the static text of its template names, read by the same
+/// URL parser that the HTTP client uses.
+pub fn destination_moved(template: &str, rendered: &str) -> bool {
+    let Some(i) = template.find("{{") else {
+        return false;
+    };
+    let place = |url: &str| {
+        let u = url::Url::parse(url).ok()?;
+        Some((
+            u.scheme().to_string(),
+            u.host_str()?.to_string(),
+            u.port_or_known_default(),
+        ))
+    };
+    let named = place(&template[..i]);
+    named.is_none() || named != place(rendered)
+}
+
+/// Whether a base URL names its scheme and host itself: `http(s)://` and a non-empty authority.
+pub fn http_base_url(url: &str) -> bool {
+    let Some(rest) = url
+        .strip_prefix("http://")
+        .or_else(|| url.strip_prefix("https://"))
+    else {
+        return false;
+    };
+    let authority = rest.split(['/', '?', '#']).next().unwrap_or_default();
+    !authority.is_empty()
+        && !authority.starts_with(':')
+        && !authority
+            .chars()
+            .any(|c| c == '\\' || c.is_whitespace() || c.is_control())
 }
 
 #[cfg(test)]
@@ -115,6 +155,13 @@ mod tests {
             "https://hooks.example.com:{{request.query.port}}/cb",
             "https://hooks.example.com\\{{request.path}}",
             "{{#if x}}http://a/{{/if}}",
+            "http:///{{request.query.h}}/cb",
+            "http://?{{request.query.h}}",
+            "http://\\{{request.query.h}}/cb",
+            "https://hooks.example.com\\@{{request.query.h}}/cb",
+            "https://hooks.example.com\\x/{{request.path}}",
+            "http://\t/{{request.query.h}}",
+            "http:/{{request.query.h}}/cb",
         ] {
             assert!(host_is_templated(t), "{t}");
         }
@@ -125,6 +172,42 @@ mod tests {
             "http://hooks.example.com#{{x}}",
         ] {
             assert!(!host_is_templated(t), "{t}");
+        }
+    }
+
+    #[test]
+    fn a_rendered_url_goes_where_its_template_says() {
+        let t = "https://hooks.example.com/{{request.query.p}}";
+        for p in ["x", "/other.example.com", "..//a@b", "?q#f", "\\x"] {
+            let url = t.replace("{{request.query.p}}", p);
+            assert!(!destination_moved(t, &url), "{url}");
+        }
+        assert!(!destination_moved("http://10.0.0.1:8080/a", "anything"));
+        assert!(destination_moved(t, "https://other.example.com/x"));
+        assert!(destination_moved(t, "https://hooks.example.com:8443/x"));
+        assert!(destination_moved("http:///{{h}}/a", "http:///127.0.0.1/a"));
+        assert!(destination_moved("http://{{h}}/a", "http://127.0.0.1/a"));
+    }
+
+    #[test]
+    fn base_urls_name_a_host() {
+        for ok in [
+            "http://a",
+            "https://a.example.com:8443/x",
+            "http://[::1]:80",
+        ] {
+            assert!(http_base_url(ok), "{ok}");
+        }
+        for bad in [
+            "http://",
+            "http:///a",
+            "http://?a",
+            "http:// a",
+            "http://:80",
+            "ftp://a",
+            "http:/a",
+        ] {
+            assert!(!http_base_url(bad), "{bad}");
         }
     }
 

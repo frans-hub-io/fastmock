@@ -1,7 +1,7 @@
 use std::collections::{BTreeMap, HashMap};
 use std::path::PathBuf;
 use std::str::FromStr;
-use std::sync::LazyLock;
+use std::sync::{Arc, LazyLock, Mutex};
 use std::time::Duration;
 
 use async_trait::async_trait;
@@ -9,7 +9,7 @@ use chrono::{DateTime, Utc};
 use fastmock_core::{
     ApiToken, AuditEvent, AuditFilter, AuditStore, CallbackFilter, CallbackJob, CallbackStatus,
     DataStore, JournalEntry, JournalFilter, JournalStore, OutboxStore, SpaceFilter, StoreResult,
-    Stub, StubStore, TokenStore,
+    Stub, StubStore, TokenCreated, TokenLimits, TokenStore, TokenUse,
 };
 use serde_json::Value;
 use sqlx::migrate::Migrator;
@@ -309,9 +309,66 @@ async fn drop_invalid_pending_indexes(
 #[derive(Clone)]
 pub struct PgStore {
     pool: PgPool,
+    /// Bytes this process wrote to the journal of each space since the size of that space was last
+    /// checked; no entry before the first check.
+    journal_growth: Arc<Mutex<HashMap<Option<String>, Growth>>>,
 }
 
+#[derive(Clone, Copy, Default)]
+struct Growth {
+    bytes: u64,
+    checked: bool,
+}
+
+/// What a journal row takes beside its texts: the tuple and its index entries.
+const JOURNAL_ROW_BYTES: i64 = 300;
+
 impl PgStore {
+    /// Remembers `subject` for a user name of an identity provider that has none yet, and returns the one
+    /// that is remembered now: of callers at the same time, one wins.
+    pub async fn claim_user_name(
+        &self,
+        issuer: &str,
+        audience: &str,
+        name: &str,
+        subject: &str,
+    ) -> anyhow::Result<String> {
+        for _ in 0..3 {
+            let owner: Option<String> = sqlx::query_scalar(
+                "select subject from fm_oidc_identities where issuer = $1 and audience = $2 and name = $3",
+            )
+            .bind(issuer)
+            .bind(audience)
+            .bind(name)
+            .fetch_optional(&self.pool)
+            .await?;
+            if let Some(owner) = owner {
+                return Ok(owner);
+            }
+            sqlx::query(
+                "insert into fm_oidc_identities (issuer, audience, name, subject) values ($1, $2, $3, $4) on conflict do nothing",
+            )
+            .bind(issuer)
+            .bind(audience)
+            .bind(name)
+            .bind(subject)
+            .execute(&self.pool)
+            .await?;
+        }
+        anyhow::bail!("the user name is being released at the same time")
+    }
+
+    /// Forgets the subjects of a user name; returns how many there were.
+    pub async fn release_user_name(&self, name: &str) -> anyhow::Result<u64> {
+        Ok(
+            sqlx::query("delete from fm_oidc_identities where name = $1")
+                .bind(name)
+                .execute(&self.pool)
+                .await?
+                .rows_affected(),
+        )
+    }
+
     pub async fn connect(url: &str, max_connections: u32) -> anyhow::Result<Self> {
         let options = PgConnectOptions::from_str(url)?;
         Self::connect_with(options, max_connections).await
@@ -335,7 +392,67 @@ impl PgStore {
                     None => anyhow::Error::from(e),
                 }
             })?;
-        Ok(Self { pool })
+        Ok(Self {
+            pool,
+            journal_growth: Default::default(),
+        })
+    }
+
+    fn journal_written(&self, entries: &[JournalEntry]) {
+        let mut growth = self
+            .journal_growth
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        for e in entries {
+            let bytes = e.weight() as u64;
+            match growth.get_mut(&e.space) {
+                Some(g) => g.bytes += bytes,
+                None => {
+                    growth.insert(
+                        e.space.clone(),
+                        Growth {
+                            bytes,
+                            checked: false,
+                        },
+                    );
+                }
+            }
+        }
+    }
+
+    /// Deletes the oldest journal entries of one space beyond `max_bytes`.
+    async fn trim_journal(&self, space: &Option<String>, max_bytes: u64) -> StoreResult<u64> {
+        let area = match space {
+            Some(_) => "space = $1",
+            None => "space is null and $1::text is null",
+        };
+        let last: Option<i64> = sqlx::query_scalar(AssertSqlSafe(format!(
+            "select id from (select id, sum({JOURNAL_ROW_BYTES} + pg_column_size(path) + pg_column_size(query)
+                + pg_column_size(headers) + pg_column_size(body) + pg_column_size(response_body)
+                + coalesce(pg_column_size(grpc), 0)) over (order by id desc rows unbounded preceding) as total
+             from fm_journal where {area}) s where total > $2 order by id desc limit 1"
+        )))
+        .bind(space)
+        .bind(i64::try_from(max_bytes).unwrap_or(i64::MAX))
+        .fetch_optional(&self.pool)
+        .await?;
+        let Some(last) = last else { return Ok(0) };
+        let mut deleted = 0;
+        loop {
+            let n = sqlx::query(AssertSqlSafe(format!(
+                "delete from fm_journal where id in
+                 (select id from fm_journal where {area} and id <= $2 order by id desc limit 10000)"
+            )))
+            .bind(space)
+            .bind(last)
+            .execute(&self.pool)
+            .await?
+            .rows_affected();
+            deleted += n;
+            if n == 0 {
+                return Ok(deleted);
+            }
+        }
     }
 
     /// Applies pending migrations under the migration lock and returns the ones this call applied, each
@@ -755,6 +872,7 @@ impl JournalStore for PgStore {
                     .push_bind(fault);
             });
             qb.build().execute(&self.pool).await?;
+            self.journal_written(chunk);
         }
         Ok(())
     }
@@ -783,6 +901,7 @@ impl JournalStore for PgStore {
         .bind(e.fault.as_ref().map(serde_json::to_value).transpose()?)
         .fetch_one(&self.pool)
         .await?;
+        self.journal_written(std::slice::from_ref(e));
         Ok(id)
     }
 
@@ -814,6 +933,33 @@ impl JournalStore for PgStore {
             .await?
             .rows_affected())
     }
+
+    /// Reads the sizes of a space only after this process wrote a sixteenth of `max_bytes` to it, and
+    /// once after the start.
+    async fn purge_over(&self, max_bytes: u64) -> StoreResult<u64> {
+        let due: Vec<(Option<String>, u64)> = self
+            .journal_growth
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .iter()
+            .filter(|(_, g)| !g.checked || g.bytes > max_bytes / 16)
+            .map(|(s, g)| (s.clone(), g.bytes))
+            .collect();
+        let mut deleted = 0;
+        for (space, seen) in due {
+            deleted += self.trim_journal(&space, max_bytes).await?;
+            let mut growth = self
+                .journal_growth
+                .lock()
+                .unwrap_or_else(|e| e.into_inner());
+            if let Some(g) = growth.get_mut(&space) {
+                g.bytes = g.bytes.saturating_sub(seen);
+                g.checked = true;
+            }
+        }
+        Ok(deleted)
+    }
+
     async fn get(&self, id: i64) -> StoreResult<Option<JournalEntry>> {
         let row = sqlx::query(AssertSqlSafe(format!(
             "select {JOURNAL_COLUMNS} from fm_journal where id = $1"
@@ -1225,8 +1371,48 @@ fn row_to_token(r: &PgRow) -> StoreResult<ApiToken> {
 
 #[async_trait]
 impl TokenStore for PgStore {
-    async fn create(&self, t: &ApiToken, now: DateTime<Utc>) -> StoreResult<bool> {
+    async fn create_within(
+        &self,
+        t: &ApiToken,
+        now: DateTime<Utc>,
+        limits: &TokenLimits,
+    ) -> StoreResult<TokenCreated> {
         let mut tx = self.pool.begin().await?;
+        // One creation at a time, so that each counts the ones before it.
+        sqlx::query("select pg_advisory_xact_lock(hashtextextended('fastmock:api_tokens', 0))")
+            .execute(&mut *tx)
+            .await?;
+        if let Some(parent) = t.parent_id {
+            // Locked against a revocation at the same time, which then finds this token.
+            let active: Option<bool> = sqlx::query_scalar(
+                "select not revoked and expires_at > $2 from fm_api_tokens where id = $1 for share",
+            )
+            .bind(parent)
+            .bind(now)
+            .fetch_optional(&mut *tx)
+            .await?;
+            if active != Some(true) {
+                return Ok(TokenCreated::ParentInactive);
+            }
+        }
+        let stored: Vec<TokenUse> = sqlx::query(
+            "select id, parent_id, created_by, spaces, (not revoked and expires_at > $1) as active, created_at > $1 - interval '1 hour' as recent from fm_api_tokens where (not revoked and expires_at > $1) or created_at > $1 - interval '1 hour'",
+        )
+        .bind(now)
+        .fetch_all(&mut *tx)
+        .await?
+        .iter()
+        .map(|r| {
+            Ok(TokenUse {
+                id: r.try_get("id")?,
+                parent_id: r.try_get("parent_id")?,
+                created_by: r.try_get("created_by")?,
+                spaces: r.try_get("spaces")?,
+                active: r.try_get("active")?,
+                recent: r.try_get("recent")?,
+            })
+        })
+        .collect::<Result<_, sqlx::Error>>()?;
         sqlx::query("update fm_api_tokens set revoked_at = expires_at where name = $1 and revoked_at is null and expires_at <= $2")
             .bind(&t.name)
             .bind(now)
@@ -1253,8 +1439,14 @@ impl TokenStore for PgStore {
         .await?
         .rows_affected()
             == 1;
+        if !inserted {
+            return Ok(TokenCreated::NameTaken);
+        }
+        if let Some(l) = limits.exceeded(&stored, t) {
+            return Ok(TokenCreated::Full(l));
+        }
         tx.commit().await?;
-        Ok(inserted)
+        Ok(TokenCreated::Created)
     }
 
     async fn get(&self, id: Uuid) -> StoreResult<Option<ApiToken>> {
@@ -1279,7 +1471,7 @@ impl TokenStore for PgStore {
 
     async fn list(&self) -> StoreResult<Vec<ApiToken>> {
         let rows = sqlx::query(AssertSqlSafe(format!(
-            "select {TOKEN_COLUMNS} from fm_api_tokens order by created_at desc, id desc limit 10000"
+            "select {TOKEN_COLUMNS} from fm_api_tokens order by created_at desc, id desc limit 20000"
         )))
         .fetch_all(&self.pool)
         .await?;
@@ -1332,6 +1524,27 @@ impl TokenStore for PgStore {
                 .await?
                 .rows_affected(),
         )
+    }
+
+    async fn children_of(&self, parents: &[Uuid]) -> StoreResult<Vec<ApiToken>> {
+        let rows = sqlx::query(AssertSqlSafe(format!(
+            "select {TOKEN_COLUMNS} from fm_api_tokens where parent_id = any($1)"
+        )))
+        .bind(parents)
+        .fetch_all(&self.pool)
+        .await?;
+        rows.iter().map(row_to_token).collect()
+    }
+
+    async fn purge_inactive_over(&self, keep: u32, now: DateTime<Utc>) -> StoreResult<u64> {
+        Ok(sqlx::query(
+            "delete from fm_api_tokens where id in (select id from fm_api_tokens where revoked or expires_at <= $1 order by coalesce(revoked_at, expires_at) desc, id desc offset $2)",
+        )
+        .bind(now)
+        .bind(i64::from(keep))
+        .execute(&self.pool)
+        .await?
+        .rows_affected())
     }
 }
 

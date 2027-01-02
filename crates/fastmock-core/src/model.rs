@@ -1128,6 +1128,60 @@ pub struct JournalEntry {
     pub fault: Option<InjectedFault>,
 }
 
+/// Header bytes a journal entry keeps.
+pub const MAX_JOURNAL_HEADERS: usize = 16 * 1024;
+
+impl JournalEntry {
+    /// Bytes the entry takes in memory.
+    pub fn weight(&self) -> usize {
+        // A tree node, two strings and their allocations; the entry with its place in the indexes.
+        const HEADER: usize = 96;
+        const ENTRY: usize = 768;
+        let opt = |s: &Option<String>| s.as_ref().map_or(0, String::len);
+        ENTRY
+            + self.source.len()
+            + self.method.len()
+            + self.path.len()
+            + self.query.len()
+            + self.body.len()
+            + self.response_body.len()
+            + opt(&self.correlation)
+            + opt(&self.space)
+            + self
+                .headers
+                .iter()
+                .map(|(k, v)| k.len() + v.len() + HEADER)
+                .sum::<usize>()
+    }
+
+    /// Shortens the longest header values until all headers fit [`MAX_JOURNAL_HEADERS`].
+    pub fn bound_headers(&mut self) {
+        let size = |h: &BTreeMap<String, String>| -> usize {
+            h.iter().map(|(k, v)| k.len() + v.len()).sum()
+        };
+        if size(&self.headers) <= MAX_JOURNAL_HEADERS {
+            return;
+        }
+        let mut keep = 4096;
+        while size(&self.headers) > MAX_JOURNAL_HEADERS && keep >= 64 {
+            for v in self.headers.values_mut() {
+                // The mark is not longer than what it replaces.
+                if v.len() > keep + 32 {
+                    let end = v.floor_char_boundary(keep);
+                    let cut = v.len() - end;
+                    v.truncate(end);
+                    v.push_str(&format!("…[truncated {cut} bytes]"));
+                    v.shrink_to_fit();
+                }
+            }
+            keep /= 2;
+        }
+        while size(&self.headers) > MAX_JOURNAL_HEADERS {
+            self.headers.pop_last();
+        }
+    }
+}
+
 /// What kind of failure or slowdown was injected.
 #[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq, utoipa::ToSchema)]
 #[serde(rename_all = "snake_case")]
@@ -1614,5 +1668,29 @@ mod journal_trace_tests {
             (back.kind, back.ms, back.chunks),
             (InjectedFaultKind::Dribble, Some(900), Some(4))
         );
+    }
+
+    #[test]
+    fn journal_headers_are_shortened_to_their_limit() {
+        let mut e: JournalEntry = serde_json::from_value(serde_json::json!({
+            "at": Utc::now(), "source": "stubs", "method": "GET", "path": "/x", "query": "",
+            "headers": {"accept": "*/*", "x-long": "é".repeat(20_000)}, "body": "", "status": 200,
+            "responseBody": "", "matched": true, "durationMs": 1
+        }))
+        .unwrap();
+        e.bound_headers();
+        assert_eq!(e.headers["accept"], "*/*");
+        assert!(
+            e.headers["x-long"].ends_with("…[truncated 35904 bytes]"),
+            "{}",
+            e.headers["x-long"].len()
+        );
+        for n in 0..5000 {
+            e.headers.insert(format!("x-{n:04}"), "value".into());
+        }
+        e.bound_headers();
+        let size: usize = e.headers.iter().map(|(k, v)| k.len() + v.len()).sum();
+        assert!(size <= MAX_JOURNAL_HEADERS, "{size}");
+        assert_eq!(e.headers["accept"], "*/*");
     }
 }

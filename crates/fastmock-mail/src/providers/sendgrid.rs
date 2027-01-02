@@ -268,7 +268,7 @@ pub fn parse(req: &Request<'_>) -> Result<Parsed, Fail> {
     let shared = text.as_ref().map_or(0, String::len)
         + html.as_ref().map_or(0, String::len)
         + attachments.iter().map(|a| a.data.len()).sum::<usize>();
-    let mut fan = Fanout::new(shared, body.personalizations.len())?;
+    let mut fan = Fanout::new(shared, body.personalizations.len(), req.room)?;
     let reply_to: Vec<String> = match &body.reply_to {
         Some(r) => vec![r.display()],
         None => emails(&body.reply_to_list, "reply_to_list")?,
@@ -494,6 +494,7 @@ mod tests {
             body: &bytes,
             form: &[],
             max_bytes: 1 << 20,
+            room: None,
         })
     }
 

@@ -251,7 +251,11 @@ pub async fn chaos(app: &AppState, source: &str, method: &str, path: &str) -> Ch
         if !r.applies(source, method, path, now) || rand::random::<f64>() >= r.probability {
             continue;
         }
-        metrics::counter!("fastmock_chaos_injections_total", "rule" => r.id.clone()).increment(1);
+        metrics::counter!(
+            "fastmock_chaos_injections_total",
+            app.engine.metric_label("rule", &r.id)
+        )
+        .increment(1);
         let delay = r
             .delay
             .as_ref()

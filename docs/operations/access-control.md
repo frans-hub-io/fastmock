@@ -287,8 +287,9 @@ response; FastMock stores its SHA-256 hash. Store it in your secret manager righ
 | Endpoint | Permission |
 |---|---|
 | `POST /tokens` | the escalation rule below |
-| `GET /tokens` | `tokens:read`; lists the tokens for which the caller holds `tokens:read` in every scope (global tokens need it globally). Filters: `?space=` (a token in all spaces belongs to every space), `?status=active\|expired\|revoked`. |
+| `GET /tokens` | `tokens:read`; lists the tokens for which the caller holds `tokens:read` in every scope (global tokens need it globally). Filters: `?space=` (a token in all spaces belongs to every space), `?createdBy=`, `?status=active\|expired\|revoked`. |
 | `GET /tokens/{id}` | `tokens:read` in every scope of the token; others answer 404 |
+| `DELETE /tokens?createdBy=<name>` | `tokens:write`; revokes the active tokens of this creator that the caller may revoke and answers `{"revoked": [ids], "skipped": n}` |
 | `DELETE /tokens/{id}` | `tokens:write` in every scope of the token, or the token itself (self-revocation) |
 | `GET /tokens/self` | the managed token itself (any static token gets 404) |
 | `GET /tokens/options` | `tokens:write` somewhere; the roles with the scopes where the caller may grant them under the escalation rule (`global`, `spaces`, and `allSpaces` when the caller may create tokens in all spaces with the role), and `maxDays`/`defaultDays` (used by the UI's create form) |
@@ -332,8 +333,11 @@ bindings:
   revokes the tokens it created, and a managed token whose own creator token is no longer active cannot create
   tokens (`401`).
 - Tokens created by an SSO user keep working after the user loses its groups at the provider or leaves. The token
-  list shows the creator (`createdBy`); revoke a person's tokens as part of off-boarding.
+  list shows the creator (`createdBy`); revoke a person's tokens as part of off-boarding. In the same way, tokens
+  created with a static token keep working after its entry is removed. `GET /tokens?createdBy=<name>` lists the
+  tokens of one creator and `DELETE /tokens?createdBy=<name>` revokes them together with the tokens they created.
 - Revoked and expired tokens stay listed with `status` `revoked` or `expired` for 90 days, then they are deleted.
+  At most the newest 5000 of them are kept.
 - If the role of a token disappears from the access file, the token is rejected until the role is back.
 - A token in all spaces grants nothing in spaces while the access file defines none; requests are not refused for
   that reason, and the token covers the spaces as soon as the file defines them.
@@ -341,6 +345,12 @@ bindings:
   expiry cap and the revocation of the tokens it created apply as for any managed token.
 - In memory mode (`FASTMOCK_STORAGE=memory`) managed tokens live in the process and are lost on restart. With
   PostgreSQL they are stored in `fm_api_tokens` and shared by all replicas.
+
+**Limits.** `POST /tokens` answers `409` when there are `FASTMOCK_TOKENS_MAX_ACTIVE` (5000) active tokens,
+`FASTMOCK_TOKENS_MAX_PER_CREATOR` (1000) of the same creator, or `FASTMOCK_TOKENS_MAX_PER_SPACE` (1000) in one of the
+requested spaces, and `429` when the creator created `FASTMOCK_TOKENS_MAX_PER_HOUR` (500) tokens in the last hour. The
+error names the limit. Tokens created by a managed token count for the creator of the first token in the chain.
+Existing tokens above a limit keep working.
 
 The token's own principal has kind `apiToken` (`GET /__admin/info`), and the audit log records `token.create` and
 `token.revoke` with the token's id, name, kind, role, scopes and expiry; the value never appears in logs, the audit
@@ -386,6 +396,7 @@ The UI signs in through the admin port (backend for frontend): the browser never
 | `no_access` | the user signed in at the provider but no binding matches the user or its groups |
 | `invalid_state` | unknown, expired (10 minutes) or already used `state`, or the login cookie is missing or different |
 | `idp_error` | the provider answered with an error (for example the user cancelled) |
+| `identity_conflict` | the user name belongs to another account of the provider ([below](#user-names-belong-to-one-account)) |
 | `failed` | code exchange or ID token validation failed, or the username claim is missing; the log says why |
 | `unavailable` | the provider has not been discovered yet or the session store is unavailable |
 
@@ -397,6 +408,35 @@ user, never reassigned and not editable by the user: `sub`, or `oid` with Micros
 guarantees otherwise. When the username claim is `email`, sign-in requires `email_verified: true` in the token.
 The claim value is also the principal name in `/__admin/info`, logs and the audit log. Binding by
 [group](#bindings) avoids per-user entries altogether.
+
+### User names belong to one account
+
+A user name belongs to the provider account that uses it first. FastMock remembers the `sub` of the first sign-in or
+bearer JWT of each user that has a binding; afterwards another `sub` with the same user name gets no session
+(`loginError=identity_conflict`) and `403` with a bearer JWT. So a name that the provider gives to somebody else does
+not bring the bindings, the audit trail and the tokens of the former user with it. JWTs without a `sub` are refused
+in the same way.
+
+When a name really changes hands, or the provider was set up again and all subjects changed, an administrator
+releases it; the next account that uses the name then gets it:
+
+```sh
+curl -s -X DELETE localhost:9090/__admin/users/alice/identity -H "Authorization: Bearer $ADMIN_TOKEN"
+# {"released": true}
+```
+
+The call needs every permission globally, like the built-in `admin` role. It ends all sessions of the name and is
+audited as `auth.identity_release`. Other replicas may accept JWTs of the former account for up to 10 seconds more.
+Managed tokens that the user created stay valid; revoke them with `DELETE /tokens?createdBy=alice`.
+
+| Provider | Setting |
+|---|---|
+| `sub` is the same for every client (Keycloak, Okta, Auth0, Dex and most others) | none |
+| every client gets its own `sub` for a user (pairwise subjects, for example Microsoft Entra ID), and both the sign-in and bearer JWTs of other clients are used | `FASTMOCK_OIDC_PAIRWISE_SUBJECTS=true`: one `sub` is remembered for the sign-in and one for the JWTs of each name. When several clients send JWTs for the same user, use `false` for the next setting instead. |
+| `sub` is not stable | `FASTMOCK_OIDC_BIND_IDENTITY=false`: only the user name counts, so the provider must never give a name to another person |
+
+With PostgreSQL the names are kept in `fm_oidc_identities` and shared by all replicas; in memory mode they are kept
+until the restart. Sessions that exist when the server is upgraded go on.
 
 ### Sessions
 
@@ -478,6 +518,7 @@ An invalid JWT answers `401 {"error":"unauthorized","details":["invalid bearer t
 | `FASTMOCK_OIDC_REDIRECT_URL` | none | Public admin URL followed by `/__admin/auth/callback` (required, https except on localhost). Register it at the provider. |
 | `FASTMOCK_OIDC_SCOPES` | `openid profile email` | Space- or comma-separated; must include `openid`. |
 | `FASTMOCK_OIDC_USERNAME_CLAIM` | `preferred_username` | Claim (or dotted path) with the user name for `user:` bindings; `sub` (or `oid` with Entra ID) is recommended ([choosing the username claim](#choosing-the-username-claim)). With `email`, sign-in requires `email_verified: true`. |
+| `FASTMOCK_OIDC_BIND_IDENTITY`, `FASTMOCK_OIDC_PAIRWISE_SUBJECTS` | `true`, `false` | [User names belong to one account](#user-names-belong-to-one-account). |
 | `FASTMOCK_OIDC_GROUPS_CLAIM` | `groups` | Claim (or dotted path such as `realm_access.roles`) with the groups for `group:` bindings: an array of strings or one string. |
 | `FASTMOCK_OIDC_API_AUDIENCE` | none | Enables bearer JWTs on the admin API for this audience; unset, bearer JWTs are off. Set but empty, or equal to the client id, stops the start. |
 | `FASTMOCK_OIDC_CA_FILE` | none | PEM bundle added to the trusted roots for the provider connections. |
@@ -504,8 +545,11 @@ the provider may live on a private network. The client authenticates at the toke
 `client_secret_basic`, or `client_secret_post` when the provider supports only that. The JWKS is refreshed every
 hour and on an unknown key id.
 
-Starting a login stores nothing and has no limit. A replica sends at most 64 token requests at a time; further
-sign-ins wait up to 10 seconds for their turn.
+Starting a login stores nothing and has no limit. A callback whose login cookie does not open with its `state` is
+refused at once. A replica sends at most 64 token requests at a time, at most 8 of them for one client and 32 for one
+peer address; further sign-ins wait up to 3 seconds for their turn and then end with `loginError=unavailable`. Behind
+a proxy all clients have the address of the proxy: set `FASTMOCK_ADMIN_TRUSTED_PROXIES` to the proxy's addresses so
+that FastMock takes the client from `X-Forwarded-For`.
 
 ### Keycloak
 
@@ -886,12 +930,13 @@ missing role or permission where there is one. With static tokens only, `403` bo
 | `401 {"error":"unauthorized","details":["session expired or unknown: sign in again"]}` | an expired, logged-out or unknown session cookie |
 | `401 {"error":"unauthorized","details":["invalid bearer token"]}` | a JWT that fails validation |
 | `403 {"error":"forbidden","details":["missing X-FastMock-Request: 1 header"]}` | a cookie-authenticated change without the CSRF header |
+| `409`, `429` on `POST /tokens` | a [limit of managed tokens](#managed-tokens) is reached |
 | `403 {"error":"forbidden","details":["user bob has no access: ..."]}` | an OIDC user without any binding |
 
 Denials count in `fastmock_admin_auth_failures_total` with `reason="role"` for principals holding only global
 built-in roles and `reason="permission"` otherwise (including OIDC users without any binding); missing, unknown
 and revoked tokens count as `reason="token"`, expired managed tokens as `reason="expired"`, rejected sessions as
-`reason="session"`, invalid JWTs as `reason="jwt"`, missing CSRF headers as `reason="csrf"` and refused browser
+`reason="session"`, invalid JWTs as `reason="jwt"`, user names of another account as `reason="identity"`, missing CSRF headers as `reason="csrf"` and refused browser
 origins as `reason="origin"`. Audit events record the principal kind (`principalKind`) and the space of the
 change (`space`).
 

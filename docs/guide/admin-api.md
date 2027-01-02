@@ -127,6 +127,7 @@ selects data are listed in [Access control](../operations/access-control.md#perm
 | `POST /reset`, `GET /audit` | admin |
 | `GET /access` | admin (`access:read`; see [Version and info](#version-and-info)) |
 | `GET /tokens`, `/tokens/{id}`; `POST /tokens`, `GET /tokens/options`, `DELETE /tokens/{id}` | admin (`tokens:read`, `tokens:write`; see [Managed tokens](#managed-tokens)) |
+| `DELETE /tokens?createdBy=`, `DELETE /users/{name}/identity` | admin (`tokens:write`; every permission globally) |
 | `GET /tokens/self`; `DELETE /tokens/{id}` of the calling token itself | the managed token itself |
 | `GET /mail/messages`, `/mail/messages/{id}` and its renditions, `/mail/stream`, `/mail/mailboxes`, `/mail/chaos`, `/mail/webhooks`; `POST /mail/messages/wait`, `/mail/verify` | viewer (`mail:read`) |
 | `POST /mail/messages`, `PUT /mail/messages/{id}/labels`, `PUT`/`DELETE /mail/mailboxes/{address}/password`, `PUT`/`DELETE /mail/chaos`, `PUT`/`DELETE /mail/webhooks`, `POST /mail/inbound` | editor (`mail:write`) |
@@ -143,8 +144,8 @@ Without OIDC configuration they answer `404`, except `/auth/config`.
 | Endpoint | Response |
 |---|---|
 | `GET /auth/config` | `{"oidc": true, "tokenLogin": true}`: which sign-in methods the login page offers |
-| `GET /auth/login?return=/ui/...` | `302` to the identity provider; `400` for a `return` outside `/ui/`; `503` until the provider is discovered; `429` when too many logins start on this replica |
-| `GET /auth/callback` | `302` to the `return` path with the session cookie, or to `/ui/?loginError=<code>` (`no_access`, `invalid_state`, `idp_error`, `failed`, `unavailable`) |
+| `GET /auth/login?return=/ui/...` | `302` to the identity provider; `400` for a `return` outside `/ui/`; `503` until the provider is discovered |
+| `GET /auth/callback` | `302` to the `return` path with the session cookie, or to `/ui/?loginError=<code>` (`no_access`, `invalid_state`, `idp_error`, `failed`, `identity_conflict`, `unavailable`) |
 | `POST /auth/logout` | needs `X-FastMock-Request: 1`; deletes the session, clears the cookie, `{"loggedOut": true, "logoutUrl": "..."}` (`logoutUrl` only when the provider supports RP-initiated logout) |
 
 ## Managed tokens
@@ -163,10 +164,11 @@ curl -s -X DELETE localhost:9090/__admin/tokens/$ID -H "Authorization: Bearer $A
 
 | Endpoint | Body or parameters | Response |
 |---|---|---|
-| `POST /tokens` | `{name, role, spaces?, global?, expiresInDays?, description?}`; exactly one of `spaces` and `global: true`; `spaces: ["*"]` for every space, now and later (`*` must be the only entry); `expiresInDays` 1 to `FASTMOCK_TOKENS_MAX_DAYS`, default 90 days or `FASTMOCK_TOKENS_MAX_DAYS` when lower; a token created by a managed token expires no later than its creator | `201` with `token` (the value, once) and the metadata; `409` when the name is taken by an active or a static token |
-| `GET /tokens` | `?space=`, `?status=active\|expired\|revoked` | `{"tokens": [...]}`: metadata of the tokens the caller may manage, newest first; `?space=` also matches tokens in all spaces |
+| `POST /tokens` | `{name, role, spaces?, global?, expiresInDays?, description?}`; exactly one of `spaces` and `global: true`; `spaces: ["*"]` for every space, now and later (`*` must be the only entry); `expiresInDays` 1 to `FASTMOCK_TOKENS_MAX_DAYS`, default 90 days or `FASTMOCK_TOKENS_MAX_DAYS` when lower; a token created by a managed token expires no later than its creator | `201` with `token` (the value, once) and the metadata; `409` when the name is taken by an active or a static token or a [limit](../operations/access-control.md#managed-tokens) of active tokens is reached; `429` after too many creations in an hour |
+| `GET /tokens` | `?space=`, `?createdBy=`, `?status=active\|expired\|revoked` | `{"tokens": [...]}`: metadata of the tokens the caller may manage, newest first; `?space=` also matches tokens in all spaces |
 | `GET /tokens/{id}`, `GET /tokens/self` | | metadata: `id`, `name`, `role`, `spaces` (`["*"]` for a token in all spaces), `global`, `description`, `createdBy`, `createdAt`, `expiresAt`, `lastUsedAt`, `revokedAt`, `status`, and `parentId` for a token created by a managed token |
 | `GET /tokens/options` | | what the caller may choose when creating a token: `maxDays`, `defaultDays` and every role with its `permissions`, `builtin`, and where the caller may grant it (`global`, `spaces`, and `allSpaces` for tokens in all spaces); needs `tokens:write` somewhere |
+| `DELETE /tokens?createdBy=<name>` | `createdBy` is required | `{"revoked": [ids], "skipped": n}`: revokes the active tokens of one creator and the tokens they created; `skipped` counts tokens the caller may not revoke |
 | `DELETE /tokens/{id}` | | the metadata with `status: revoked`; every replica rejects the token, and the tokens it created, within 10 seconds |
 
 Who may create, see and revoke which tokens (the escalation rule), expiry, caching and memory-mode behaviour are

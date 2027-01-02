@@ -2,7 +2,7 @@
 //! 404 while `FASTMOCK_CAPTURE_ENABLED` is off. Permissions: `messages:read` (sources, messages, find,
 //! wait, verify), `messages:write` (sources), `messages:delete` (messages), all grantable per space.
 
-use std::collections::{HashMap, HashSet, VecDeque};
+use std::collections::{HashSet, VecDeque};
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -20,7 +20,6 @@ use fastmock_core::capture::{
 use fastmock_core::{MessageProtocol, SpaceFilter};
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
-use tokio::sync::Semaphore;
 use uuid::Uuid;
 
 use super::{
@@ -30,6 +29,7 @@ use super::{
 use crate::access::Permission;
 use crate::admin::{ApiError, ApiResult, ErrorBody, audit_event_in, bad, not_found};
 use crate::auth::Principal;
+use crate::scan_limit::{ScanLimiter, ScanPermit};
 use crate::spaces::{self, SpaceQuery};
 use crate::state::AppState;
 
@@ -50,7 +50,6 @@ const DEFAULT_PAGE: usize = 50;
 const MAX_NEAR_MISSES: usize = 5;
 /// How far back a wait reads again on each scan (late commits, clock differences between replicas).
 const RESCAN_OVERLAP_SECS: i64 = 10;
-const SCAN_QUEUE_WAIT: Duration = Duration::from_secs(5);
 
 pub fn routes() -> Router<AppState> {
     Router::new()
@@ -891,80 +890,14 @@ impl Matcher {
     }
 }
 
-/// Global limit of concurrent finds, waits and verifications, and the share one space (or, across
-/// spaces, one caller) may take.
-const SCANS_TOTAL: usize = 8;
-const SCANS_PER_KEY: usize = 2;
-
-struct ScanLimiter {
-    total: Arc<Semaphore>,
-    per_key_limit: usize,
-    per_key: std::sync::Mutex<HashMap<String, Arc<Semaphore>>>,
-}
-
+/// Concurrent finds, waits and verifications of a process, and the share of one space or caller.
 static LIMITER: std::sync::LazyLock<ScanLimiter> =
-    std::sync::LazyLock::new(|| ScanLimiter::new(SCANS_TOTAL, SCANS_PER_KEY));
+    std::sync::LazyLock::new(|| ScanLimiter::new(8, 2));
 
-/// Held while a scan reads and matches stored messages.
-pub struct ScanPermit {
-    _key: tokio::sync::OwnedSemaphorePermit,
-    _total: tokio::sync::OwnedSemaphorePermit,
-}
-
-/// Who a scan counts against: the one space it reads, otherwise the caller.
-fn scan_key(p: &Principal, spaces: &SpaceFilter) -> String {
-    match spaces {
-        SpaceFilter::In(l) if l.len() == 1 => format!("space:{}", l[0]),
-        SpaceFilter::Global => "global".into(),
-        _ => format!("principal:{}", p.name),
-    }
-}
-
-impl ScanLimiter {
-    fn new(total: usize, per_key: usize) -> Self {
-        Self {
-            total: Arc::new(Semaphore::new(total)),
-            per_key_limit: per_key,
-            per_key: std::sync::Mutex::new(HashMap::new()),
-        }
-    }
-
-    /// A permit of `key`'s share and of the total, waiting at most `wait` for both.
-    async fn acquire(&self, key: String, wait: Duration) -> ApiResult<ScanPermit> {
-        let busy = || {
-            ApiError(
-                StatusCode::SERVICE_UNAVAILABLE,
-                "too many message searches are reading stored messages; retry in a moment".into(),
-            )
-        };
-        let sem = {
-            let mut m = self.per_key.lock().unwrap_or_else(|e| e.into_inner());
-            if m.len() >= 1024 {
-                m.retain(|_, s| Arc::strong_count(s) > 1);
-            }
-            m.entry(key)
-                .or_insert_with(|| Arc::new(Semaphore::new(self.per_key_limit)))
-                .clone()
-        };
-        let deadline = tokio::time::Instant::now() + wait;
-        let key = match tokio::time::timeout_at(deadline, sem.acquire_owned()).await {
-            Ok(Ok(p)) => p,
-            _ => return Err(busy()),
-        };
-        let total =
-            match tokio::time::timeout_at(deadline, self.total.clone().acquire_owned()).await {
-                Ok(Ok(p)) => p,
-                _ => return Err(busy()),
-            };
-        Ok(ScanPermit {
-            _key: key,
-            _total: total,
-        })
-    }
-}
-
-async fn scan_permit(key: String) -> ApiResult<ScanPermit> {
-    LIMITER.acquire(key, SCAN_QUEUE_WAIT).await
+async fn scan_permit(p: &Principal, spaces: &SpaceFilter) -> ApiResult<ScanPermit> {
+    LIMITER
+        .turn(p, spaces, "message searches are reading stored messages")
+        .await
 }
 
 /// A message a scan looked at: without its body, with the failed conditions (empty: it matches).
@@ -1167,7 +1100,7 @@ pub async fn find_messages(
     let mut newest: VecDeque<MessageSummary> = VecDeque::new();
     let mut count = 0usize;
     {
-        let _permit = scan_permit(scan_key(&p, &spaces)).await?;
+        let _permit = scan_permit(&p, &spaces).await?;
         scan(
             &app,
             &svc,
@@ -1301,7 +1234,7 @@ pub async fn wait(
         changes.borrow_and_update();
         let scanned_at = Utc::now();
         {
-            let _permit = scan_permit(scan_key(&p, &spaces)).await?;
+            let _permit = scan_permit(&p, &spaces).await?;
             let already = checked.clone();
             scan(
                 &app,
@@ -1466,7 +1399,7 @@ pub async fn verify(
     let mut count = 0u64;
     let mut misses: Vec<MessageNearMiss> = Vec::new();
     {
-        let _permit = scan_permit(scan_key(&p, &spaces)).await?;
+        let _permit = scan_permit(&p, &spaces).await?;
         scan(
             &app,
             &svc,
@@ -1609,24 +1542,6 @@ mod tests {
         assert!(expectation(&body(json!({"count": 1, "atMost": 2}))).is_err());
         assert!(expectation(&body(json!({"atLeast": 3, "atMost": 2}))).is_err());
         assert!(serde_json::from_value::<VerifyBody>(json!({"exactly": 1})).is_err());
-    }
-
-    #[tokio::test]
-    async fn one_space_gets_a_share_of_the_search_slots() {
-        let l = ScanLimiter::new(4, 2);
-        let wait = Duration::from_millis(50);
-        let a1 = l.acquire("space:a".into(), wait).await.unwrap();
-        let _a2 = l.acquire("space:a".into(), wait).await.unwrap();
-        let e = l.acquire("space:a".into(), wait).await.err().unwrap();
-        assert_eq!(e.0, StatusCode::SERVICE_UNAVAILABLE);
-        let _b1 = l.acquire("space:b".into(), wait).await.unwrap();
-        let _c1 = l.acquire("space:c".into(), wait).await.unwrap();
-        assert!(
-            l.acquire("space:d".into(), wait).await.is_err(),
-            "the total is a bound too"
-        );
-        drop(a1);
-        assert!(l.acquire("space:d".into(), wait).await.is_ok());
     }
 
     #[test]

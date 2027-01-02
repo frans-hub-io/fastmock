@@ -36,9 +36,9 @@ Helm installs the CRDs (`fastmocks.fastmock.franshub.io`, `mockapis.fastmock.fra
 
 | Value | Default | Meaning |
 |---|---|---|
-| `image.repository`, `image.tag`, `image.pullPolicy` | `fastmock-operator`, chart `appVersion`, `IfNotPresent` | Operator image. |
+| `image.repository`, `image.tag`, `image.pullPolicy` | `docker.io/franshub/fastmock-operator`, chart `appVersion`, `IfNotPresent` | Operator image. |
 | `imagePullSecrets` | `[]` | For the operator pod. |
-| `server.image.repository`, `server.image.tag` | `fastmock`, chart `appVersion` | Default FastMock image for `FastMock`s without `spec.image` (`FASTMOCK_OPERATOR_SERVER_IMAGE`). |
+| `server.image.repository`, `server.image.tag` | `docker.io/franshub/fastmock`, chart `appVersion` | Default FastMock image for `FastMock`s without `spec.image` (`FASTMOCK_OPERATOR_SERVER_IMAGE`). |
 | `server.allowedImagePrefixes` | `[]` (the repository of the default image) | Image prefixes a `FastMock` may use (`FASTMOCK_OPERATOR_ALLOWED_IMAGE_PREFIXES`). |
 | `policy.spaceFromNamespace` | `false` | `FASTMOCK_OPERATOR_SPACE_FROM_NAMESPACE`: put the stubs of every `MockApi` into the space named like its namespace; a `MockApi` with another `spec.space` fails with `SyncFailed`. |
 | `watchNamespace` | `""` (all namespaces) | Watch only one namespace; the operator then gets a Role instead of a ClusterRole. Same as `rbac.scope: namespace` with that namespace in `watchNamespaces`. |
@@ -178,7 +178,7 @@ An `issuer` or `redirectUrl` that is not https, a missing `clientId`, a redirect
 `/__admin/auth/callback`, or an `apiAudience` that is empty or equal to `clientId` refuse the spec (`InvalidSpec`,
 with the message `oidc.apiAudience must not be empty: remove it to turn bearer JWTs off` or
 `oidc.apiAudience must differ from oidc.clientId` for the audience); a missing or unlabelled Secret or CA ConfigMap gives
-`SecretNotFound`, `SecretNotAllowed`, `ConfigMapNotFound` or `ConfigMapNotAllowed`, and a client secret Secret
+`SecretNotAllowed`, `ConfigMapNotFound` or `ConfigMapNotAllowed`, and a client secret Secret
 without the configured key, or with an empty value, gives `SecretKeyNotFound`. The server checks the rest at
 start-up. `FASTMOCK_OIDC_*` cannot be set through `spec.env`. The admin port is not published by `spec.route`,
 which serves the data port; expose the admin Service with your own HTTPRoute on the host of `redirectUrl`. The
@@ -398,16 +398,15 @@ billing   payments   14      True
 | `Ready` | False | `InvalidSpec` | The name does not fit the rules above, `storage.mode` is not `memory`/`postgres`, `postgres` without `database` and `valkey`, more than one replica with memory storage, or invalid `oidc` fields ([OIDC sign-in](#oidc-sign-in)), for example an empty `oidc.apiAudience`. |
 | `Ready` | False | `ImageNotAllowed` | The image does not match an allowed prefix. |
 | `Ready` | False | `EnvNotAllowed` | `spec.env` sets a variable that is reserved for dedicated fields. |
-| `Ready` | False | `SecretNotAllowed` | A referenced Secret lacks the label `fastmock.franshub.io/allow-mount: "true"`. |
-| `Ready` | False | `SecretNotFound` | A referenced Secret does not exist. |
+| `Ready` | False | `SecretNotAllowed` | A referenced Secret does not exist or lacks the label `fastmock.franshub.io/allow-mount: "true"`, or its annotations do not allow this use ([Policies](#policies)). |
 | `Ready` | False | `SecretKeyNotFound` | The OIDC client Secret lacks the key named in `oidc.clientSecretRef`, or its value is empty. |
-| `Ready` | False | `ConfigMapNotAllowed` | The access ConfigMap lacks the label `fastmock.franshub.io/allow-mount: "true"`. |
-| `Ready` | False | `ConfigMapNotFound` | The access ConfigMap or its key does not exist. |
+| `Ready` | False | `ConfigMapNotAllowed` | The access ConfigMap does not exist or lacks the label `fastmock.franshub.io/allow-mount: "true"`. |
+| `Ready` | False | `ConfigMapNotFound` | The access ConfigMap does not have the key. |
 | `Ready` | False | `ResourceConflict` | An object the operator would create (message: kind and name) already exists and is not controlled by this `FastMock`. Remove it or rename the `FastMock`. |
 | `RouteReady` | True / False | `Applied` / `ApplyFailed` | Only when `route` is set; `ApplyFailed` usually means Gateway API is not installed. |
 
 When a resource is refused (`InvalidSpec`, `ImageNotAllowed`, `EnvNotAllowed`, `SecretNotAllowed`,
-`SecretNotFound`, `SecretKeyNotFound`, `ConfigMapNotAllowed`, `ConfigMapNotFound`, `ResourceConflict`) **nothing is applied** and an existing Deployment
+`SecretKeyNotFound`, `ConfigMapNotAllowed`, `ConfigMapNotFound`, `ResourceConflict`) **nothing is applied** and an existing Deployment
 keeps running unchanged. Secret and ConfigMap problems are re-checked every minute, the others when the resource
 changes and every 5 minutes. `ResourceConflict` is re-checked every minute.
 
@@ -438,8 +437,8 @@ Ready=False SecretNotAllowed: referenced Secrets must carry the label fastmock.f
 | `Synced` | False | `ServerNotReady` | The `FastMock` is missing, being deleted or has no ready replica; retried every 15 s. |
 | `Synced` | False | `ServerRestarting` | Memory storage: the server is rolling out or restarted, so the new process may not have the stubs yet. It stays until the stubs are imported into the new process and confirmed there. |
 | `Synced` | False | `SyncFailed` | The import failed: invalid stub, unparsable document, admin API error (status code and a short error text). The message tells which. |
-| `Synced` | False | `ConfigMapNotFound` | The ConfigMap of `openapi.configMapRef` or `wiremock.configMapRef`, or its key, does not exist; retried every minute. |
-| `Synced` | False | `ConfigMapNotAllowed` | That ConfigMap lacks the label `fastmock.franshub.io/allow-mount: "true"`; nothing is imported. |
+| `Synced` | False | `ConfigMapNotFound` | The ConfigMap of `openapi.configMapRef` or `wiremock.configMapRef` does not have the key; retried every minute. |
+| `Synced` | False | `ConfigMapNotAllowed` | That ConfigMap does not exist or lacks the label `fastmock.franshub.io/allow-mount: "true"`; nothing is imported. |
 | `Synced` | False | `SpaceNotFound` | `spec.space` (or the namespace with `spaceFromNamespace`) is not defined in the server's access file; the stubs applied before are left unchanged. |
 
 ## Policies
@@ -459,14 +458,18 @@ settings, it enforces three policies:
    allowed. Otherwise: `ImageNotAllowed`.
 2. **Secret opt-in.** Every Secret named in `storage.database`, `storage.valkey`, `adminTokensSecret`,
    `secretsSecret`, `oidc.clientSecretRef`, `mail.tlsSecretRef`, `mail.usersSecretRef` and `imagePullSecrets` must have the label `fastmock.franshub.io/allow-mount: "true"`. A Secret owner
-   thereby agrees that FastMock pods may mount it. Otherwise: `SecretNotAllowed`. The same label is required on
+   thereby agrees that FastMock pods may mount it. Two optional annotations on the Secret narrow this:
+   `fastmock.franshub.io/allowed-fields` lists the fields that may use it (for example
+   `storage.database,storage.valkey`), and `fastmock.franshub.io/allowed-issuers` the values of `oidc.issuer` a
+   client secret may be used with. Set both on a client secret, since the server sends it to the issuer.
+   Otherwise: `SecretNotAllowed`; the message does not tell a missing Secret from an unlabelled one. The same label is required on
    the ConfigMaps named in `access.configMapRef` and `oidc.caConfigMapRef` (otherwise `ConfigMapNotAllowed`),
    since their content decides who may do what on the server and which identity provider it trusts, and on the
    ConfigMaps named in `MockApi` `openapi.configMapRef` and `wiremock.configMapRef`, since the operator copies
    their content into the server.
 3. **Reserved environment.** `spec.env` must not set `FASTMOCK_AUTH_DISABLED`, `FASTMOCK_ADMIN_TOKENS`,
    `FASTMOCK_ADMIN_TOKENS_FILE`, `FASTMOCK_ACCESS_FILE`, `FASTMOCK_ADMIN_ALLOWED_ORIGINS`, `FASTMOCK_SECRETS_DIR`, `FASTMOCK_SECRET_*`,
-   `FASTMOCK_CALLBACK_DENIED_CIDRS`, `FASTMOCK_CALLBACK_ALLOWED_HOSTS`, `FASTMOCK_DATABASE_URL`,
+   `FASTMOCK_CALLBACK_DENIED_CIDRS`, `FASTMOCK_CALLBACK_OPEN_BUILTIN_CIDRS`, `FASTMOCK_CALLBACK_ALLOWED_HOSTS`, `FASTMOCK_DATABASE_URL`,
    `FASTMOCK_VALKEY_URL`, `FASTMOCK_VALKEY_PREFIX`, `FASTMOCK_STORAGE`, `FASTMOCK_LISTEN`,
    `FASTMOCK_ADMIN_LISTEN`, `FASTMOCK_MAIL_ENABLED`, the `FASTMOCK_MAIL_*_LISTEN` variables,
    `FASTMOCK_MAIL_TLS_CERT_FILE`, `FASTMOCK_MAIL_TLS_KEY_FILE`, `FASTMOCK_MAIL_SMTP_USERS`,

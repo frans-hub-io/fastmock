@@ -956,10 +956,17 @@ async fn revocation_is_a_flag_and_expired_tokens_are_not_revoked() {
         assert!(!o.revoked, "{name}");
         let mut child = api_token("child", &"9".repeat(64), chrono::Duration::days(1));
         child.parent_id = Some(soon.id);
+        assert!(
+            !s.create(&child, now).await.unwrap(),
+            "{name}: a revoked token creates no others"
+        );
+        let parent = api_token("parent", &"8".repeat(64), chrono::Duration::days(1));
+        assert!(s.create(&parent, now).await.unwrap(), "{name}");
+        child.parent_id = Some(parent.id);
         assert!(s.create(&child, now).await.unwrap(), "{name}");
         assert_eq!(
             s.get(child.id).await.unwrap().unwrap().parent_id,
-            Some(soon.id),
+            Some(parent.id),
             "{name}"
         );
     }
@@ -1043,4 +1050,54 @@ async fn journal_keeps_grpc_call_details() {
             "{name}"
         );
     }
+}
+
+#[tokio::test]
+async fn the_journal_of_a_space_keeps_to_its_size() {
+    let Ok(admin_url) = std::env::var("FASTMOCK_TEST_DATABASE_URL") else {
+        eprintln!("FASTMOCK_TEST_DATABASE_URL not set: skipped");
+        return;
+    };
+    let db = format!("fm_{}", uuid::Uuid::new_v4().simple());
+    let mut admin = sqlx::PgConnection::connect(&admin_url).await.unwrap();
+    sqlx::query(sqlx::AssertSqlSafe(format!("create database {db}")))
+        .execute(&mut admin)
+        .await
+        .unwrap();
+    let url = format!("{}/{db}", admin_url.rsplit_once('/').unwrap().0);
+    let pg = PgStore::connect(&url, 5).await.unwrap();
+    pg.migrate().await.unwrap();
+    let journal: Arc<dyn fastmock_core::JournalStore> = Arc::new(pg);
+    let sized = |space: Option<&str>, n: usize| JournalEntry {
+        body: uuid::Uuid::new_v4().simple().to_string().repeat(20),
+        space: space.map(String::from),
+        ..entry("stubs", &format!("/{n}"), None, true)
+    };
+    for space in [None, Some("a")] {
+        let many: Vec<JournalEntry> = (0..200).map(|n| sized(space, n)).collect();
+        journal.append_many(&many).await.unwrap();
+    }
+    journal.append_many(&[sized(Some("b"), 0)]).await.unwrap();
+    let count = async |space: Option<&str>| {
+        let all = journal
+            .query(&JournalFilter {
+                limit: Some(1000),
+                ..Default::default()
+            })
+            .await
+            .unwrap();
+        all.iter()
+            .filter(|e| e.space.as_deref() == space)
+            .map(|e| e.path.clone())
+            .collect::<Vec<_>>()
+    };
+    let deleted = journal.purge_over(20_000).await.unwrap();
+    for space in [None, Some("a")] {
+        let kept = count(space).await;
+        assert!((10..100).contains(&kept.len()), "{}", kept.len());
+        assert_eq!(kept[0], "/199");
+    }
+    assert!(deleted > 200, "{deleted}");
+    assert_eq!(count(Some("b")).await.len(), 1);
+    assert_eq!(journal.purge_over(20_000).await.unwrap(), 0);
 }

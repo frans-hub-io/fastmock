@@ -10,6 +10,8 @@ use serde::{Deserialize, Serialize};
 
 const SESSION_PREFIX: &str = "oidc:session:";
 const LOGIN_PREFIX: &str = "oidc:login:";
+/// When the sessions of a user name were ended: older ones do not count any more.
+const ENDED_PREFIX: &str = "oidc:ended:";
 pub use franshub_oidc::session::{
     LOGIN_TTL, MAX_GROUPS, MAX_ID_TOKEN_BYTES, MAX_NAME_BYTES, digest, looks_like_secret,
     random_secret,
@@ -81,6 +83,21 @@ impl Sessions<'_> {
         format!("{SESSION_PREFIX}{}", digest(id))
     }
 
+    fn ended_key(name: &str) -> String {
+        format!("{ENDED_PREFIX}{}", digest(name))
+    }
+
+    /// Ends every session of a user name that started before now.
+    pub async fn end_all(&self, name: &str) -> anyhow::Result<()> {
+        self.hot
+            .set(
+                &Self::ended_key(name),
+                &now_ms().to_string(),
+                Some(self.life.ttl),
+            )
+            .await
+    }
+
     /// Creates a session and returns its id (the cookie value).
     pub async fn create(
         &self,
@@ -122,7 +139,11 @@ impl Sessions<'_> {
             return Ok(Found::Missing);
         };
         let now = now_ms();
-        if self.life.remaining(&r, now).is_none() {
+        let ended = match self.hot.get(&Self::ended_key(&r.name)).await? {
+            Some(at) => at.parse().is_ok_and(|at: i64| r.created <= at),
+            None => false,
+        };
+        if ended || self.life.remaining(&r, now).is_none() {
             self.hot.delete(&key).await?;
             return Ok(Found::Missing);
         }
@@ -263,6 +284,26 @@ mod tests {
         assert_eq!(s.delete(&id).await.unwrap().unwrap().name, "carol");
         assert!(matches!(s.get(&id).await.unwrap(), Found::Missing));
         assert!(matches!(s.get("short").await.unwrap(), Found::Missing));
+    }
+
+    #[tokio::test]
+    async fn sessions_of_a_name_end_together() {
+        let hot = MemoryHot::default();
+        let s = Sessions {
+            hot: &hot,
+            life: Lifetimes {
+                ttl: Duration::from_secs(60),
+                idle: Duration::from_secs(60),
+            },
+        };
+        let old = s.create("alice", vec![], None).await.unwrap();
+        let other = s.create("bob", vec![], None).await.unwrap();
+        s.end_all("alice").await.unwrap();
+        tokio::time::sleep(Duration::from_millis(5)).await;
+        let new = s.create("alice", vec![], None).await.unwrap();
+        assert!(matches!(s.get(&old).await.unwrap(), Found::Missing));
+        assert!(matches!(s.get(&other).await.unwrap(), Found::Live(_)));
+        assert!(matches!(s.get(&new).await.unwrap(), Found::Live(_)));
     }
 
     #[tokio::test]

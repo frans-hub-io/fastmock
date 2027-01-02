@@ -1,5 +1,5 @@
 image:
-  repository: fastmock
+  repository: docker.io/franshub/fastmock
   tag: ""
   pullPolicy: IfNotPresent
 
@@ -53,6 +53,18 @@ callbacks:
   workers: 32
   timeout: 10s
 
+adminLimits:
+  trustedProxies: []
+  openBuiltinCidrs: []
+  metricsNames: false
+  oidcBindIdentity: true
+  oidcPairwiseSubjects: false
+  tokens:
+    maxActive: 5000
+    maxPerCreator: 1000
+    maxPerSpace: 1000
+    maxPerHour: 500
+
 secrets:
   existingSecret: ""
   stubSecrets: []
@@ -66,16 +78,24 @@ journal:
   retention: 24h
   maxBodyBytes: 65536
   queue: 2048
+  maxBytes: ""
   scanTimeout: 10s
   scanMaxWork: 4294967296
   scanConcurrency: 2
 
 limits:
   maxBodyBytes: 10485760
-  maxInflightBodyBytes: 134217728
+  maxInflightBodyBytes: ""
+  maxConnections: ""
+  maxConnectionsPerIp: ""
+  maxHeaderBytes: 65536
+  proxyCidrs: []
   maxDelay: 15m
   recordingMaxStubs: 1000
   headerReadTimeout: 30s
+
+grpc:
+  reflection: true
 
 messaging:
   kafka:
@@ -134,7 +154,7 @@ messaging:
       maxSources: 50
       maxMessages: 1000
       maxMessageBytes: 1048576
-      maxBytes: 268435456
+      maxBytes: ""
       maxAge: 24h
     allowedKafkaTopics: []
     allowedMqttTopics: []
@@ -164,6 +184,7 @@ mail:
     maxRecipients: 100
     maxMessages: 1000
     maxBytes: 268435456
+    memoryBytes: ""
     maxMailboxes: 10000
     maxAge: 7d
     maxConnections: 256

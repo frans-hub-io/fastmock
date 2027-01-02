@@ -466,9 +466,9 @@ not apply to gRPC calls, which always answer HTTP 200.
 
 A call that breaks a request limit ends with `RESOURCE_EXHAUSTED` (8) (size and count) or `DEADLINE_EXCEEDED` (4)
 (idle timeout, duration), counted in `fastmock_grpc_stream_limits_total`. A client that streams forever is
-stopped at the message, byte or duration limit, whichever comes first. The messages of a client stream are kept in
-memory until the call is matched and count against `FASTMOCK_MAX_INFLIGHT_BODY_BYTES`; when that budget is used up
-the call ends with `RESOURCE_EXHAUSTED`.
+stopped at the message, byte or duration limit, whichever comes first. The messages of a call, also an
+unfinished one, count against `FASTMOCK_MAX_INFLIGHT_BODY_BYTES`; when that budget is used up for 10 seconds the
+call ends with `RESOURCE_EXHAUSTED`.
 
 ## Status codes FastMock returns itself
 

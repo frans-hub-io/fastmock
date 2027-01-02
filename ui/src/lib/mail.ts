@@ -184,7 +184,7 @@ function isLocalUrl(u: string): boolean {
 function importantDecls(style: string): string {
   return style
     .replace(/[{}<>]/g, ' ')
-    .split(';')
+    .split(/;(?![^(]*\))/)
     .map((d) => d.trim())
     .filter((d) => d.includes(':'))
     .map((d) => (/!\s*important\s*$/i.test(d) ? d : `${d} !important`))
@@ -198,7 +198,31 @@ function stripRemoteUrls(css: string): { css: string; count: number } {
     count += 1;
     return 'none';
   });
-  return { css: out.replace(/@import[^;]*;?/gi, ''), count };
+  const sets = out.replace(/(?:-webkit-)?image-set\((?:[^()'"]|'[^']*'|"[^"]*"|\([^()]*\))*\)/gi, (all) => {
+    const remote = (all.replace(/type\([^()]*\)/gi, '').match(/'[^']*'|"[^"]*"/g) ?? []).filter((s) => !isLocalUrl(s.slice(1, -1)));
+    if (!remote.length) return all;
+    count += 1;
+    return 'none';
+  });
+  return { css: sets.replace(/@import[^;]*;?/gi, ''), count };
+}
+
+/** Attributes besides `background` that make an element load something, by tag name. */
+const LOADS: Record<string, readonly string[]> = {
+  img: ['src'],
+  input: ['src'],
+  video: ['src', 'poster'],
+  audio: ['src'],
+  source: ['src'],
+  track: ['src'],
+  image: ['href', 'xlink:href', 'src'],
+  feimage: ['href', 'xlink:href'],
+  use: ['href', 'xlink:href'],
+};
+
+/** The policy of the message document: nothing but inline styles and images, which are remote only when allowed. */
+function messagePolicy(allowImages: boolean): string {
+  return `default-src 'none'; style-src 'unsafe-inline'; img-src data:${allowImages ? ' https:' : ''}; base-uri 'none'; form-action 'none'`;
 }
 
 const BASE_CSS = ':root{color-scheme:light;background:#fff;color:#1a1522}body{margin:0;padding:16px;font-family:system-ui,sans-serif;overflow-wrap:anywhere}img{max-width:100%;height:auto}';
@@ -228,7 +252,8 @@ function styleTag(css: string, nonce?: string): string {
  * Policy, which allows only nonce-carrying style elements, so the message's `<style>` elements get the page's
  * style nonce and its `style` attributes become `!important` rules of one nonce-carrying sheet. Scripts, frames,
  * forms, base and link elements, event handler attributes and `javascript:` URLs are removed (the sandbox would
- * block them anyway). Remote images and CSS URLs are removed unless `allowImages`.
+ * block them anyway). Remote images and CSS URLs are removed unless `allowImages`. The document starts with a
+ * Content Security Policy of its own, so that nothing remote loads from what this function does not know.
  */
 export function prepareMailHtml(source: string, opts: { nonce?: string; allowImages?: boolean } = {}): PreparedHtml {
   const lifted = liftInlineCss(source);
@@ -257,14 +282,13 @@ export function prepareMailHtml(source: string, opts: { nonce?: string; allowIma
         el.removeAttribute(attr.name);
       }
     }
-    if (el.tagName === 'IMG' || el.tagName === 'INPUT') {
-      const src = el.getAttribute('src');
-      if (src !== null && !isLocalUrl(src)) {
-        remote += 1;
-        if (!opts.allowImages) {
-          el.setAttribute('data-fm-blocked-src', src);
-          el.removeAttribute('src');
-        }
+    for (const attr of LOADS[el.tagName.toLowerCase()] ?? []) {
+      const src = el.getAttribute(attr);
+      if (src === null || isLocalUrl(src)) continue;
+      remote += 1;
+      if (!opts.allowImages) {
+        el.setAttribute('data-fm-blocked-src', src);
+        el.removeAttribute(attr);
       }
     }
     const bg = el.getAttribute('background');
@@ -283,14 +307,10 @@ export function prepareMailHtml(source: string, opts: { nonce?: string; allowIma
       }
     }
   });
-  const head = doc.head;
-  const meta = doc.createElement('meta');
-  meta.setAttribute('name', 'referrer');
-  meta.setAttribute('content', 'no-referrer');
-  head.insertBefore(meta, head.firstChild);
+  const first = `<meta http-equiv="Content-Security-Policy" content="${messagePolicy(opts.allowImages === true)}"><meta name="referrer" content="no-referrer">`;
   const sheets = [BASE_CSS, ...lifted.sheets.map(strip), ...(rules.length ? [rules.join('\n')] : [])];
   const css = sheets.map((c) => styleTag(c, opts.nonce)).join('');
-  const html = doc.documentElement.outerHTML.replace(/<head[^>]*>/i, (h) => `${h}${css}`);
+  const html = doc.documentElement.outerHTML.replace(/<head[^>]*>/i, (h) => `${h}${first}${css}`);
   return { html: `<!doctype html>${html}`, remoteImages: remote };
 }
 

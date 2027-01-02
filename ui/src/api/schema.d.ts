@@ -106,7 +106,7 @@ export interface paths {
         };
         /**
          * SSO sign-in callback
-         * @description The identity provider redirects here. FastMock checks `state` (single use) and the login cookie, exchanges the code with the PKCE verifier, validates the ID token (signature, `iss`, `aud`, `azp`, `exp`, `iat`, `nonce`), reads the username and groups (falling back to userinfo for groups), and creates a session when the user has at least one binding. Success redirects to the `return` path with the session cookie; failure redirects to `/ui/?loginError=<code>` where code is `invalid_state`, `idp_error`, `failed`, `no_access` or `unavailable`.
+         * @description The identity provider redirects here. FastMock checks `state` (single use) and the login cookie, exchanges the code with the PKCE verifier, validates the ID token (signature, `iss`, `aud`, `azp`, `exp`, `iat`, `nonce`), reads the username and groups (falling back to userinfo for groups), and creates a session when the user has at least one binding. Success redirects to the `return` path with the session cookie; failure redirects to `/ui/?loginError=<code>` where code is `invalid_state`, `idp_error`, `failed`, `no_access`, `identity_conflict` or `unavailable`.
          */
         get: operations["loginCallback"];
         put?: never;
@@ -186,7 +186,7 @@ export interface paths {
         };
         /**
          * List callback deliveries
-         * @description Newest first. Sensitive headers and body fields are masked.
+         * @description Newest first. Sensitive headers, URL parameters and body fields are masked.
          */
         get: operations["listCallbacks"];
         put?: never;
@@ -1214,7 +1214,7 @@ export interface paths {
         put?: never;
         /**
          * Turn journal entries into stubs (WireMock snapshot)
-         * @description Selects journal entries (newest 10000 passing `source`, `since`, `matched`; then `ids` and `request`), oldest first, and converts each distinct request into a stub with the recorded status and body. The journal keeps redacted, size-limited bodies, so secrets never reach the generated stubs; truncated bodies are reported as warnings.
+         * @description Selects journal entries (newest 10000 passing `source`, `since`, `matched`; then `ids` and `request`), oldest first, and converts each distinct request into a stub with the recorded status and body. The journal keeps redacted, size-limited bodies, so secrets never reach the generated stubs: masked parts of a request match any value, masked parts of a response are replayed as `***`. Masked and truncated bodies are reported as warnings.
          */
         post: operations["snapshotRecording"];
         delete?: never;
@@ -1728,7 +1728,7 @@ export interface paths {
         };
         /**
          * List managed tokens
-         * @description Metadata only, newest first, including revoked and expired tokens (kept for 90 days). Lists the tokens for which the caller holds `tokens:read` in every scope; global tokens need it globally, `*` tokens globally or through a `*` grant.
+         * @description Metadata only, newest first, including revoked and expired tokens (kept for 90 days, at most the newest 5000). Lists the tokens for which the caller holds `tokens:read` in every scope; global tokens need it globally, `*` tokens globally or through a `*` grant.
          */
         get: operations["listTokens"];
         put?: never;
@@ -1737,7 +1737,11 @@ export interface paths {
          * @description Returns the token value once. The caller needs `tokens:write` and every permission of the role in each requested scope (globally for `global: true`), so a token never holds more than its creator; a caller bound only to spaces cannot create global tokens. `spaces: ["*"]` grants the role in every space, including spaces added to the access file later: it needs `tokens:write` and every permission of the role globally or through the caller's own `*` grant (being bound to every current space one by one is not enough). Expiry is mandatory; a token created by a managed token expires no later than that token and is revoked with it.
          */
         post: operations["createToken"];
-        delete?: never;
+        /**
+         * Revoke the managed tokens of a creator
+         * @description Revokes every active token whose `createdBy` is the given name, with the tokens they created. Use it after a static token was replaced or a person left: managed tokens do not end with the static token or the user that created them. Revokes the tokens for which the caller holds `tokens:write` in every scope and counts the others in `skipped`.
+         */
+        delete: operations["revokeTokensOfCreator"];
         options?: never;
         head?: never;
         patch?: never;
@@ -1802,6 +1806,26 @@ export interface paths {
          * @description Needs `tokens:write` in every scope of the token (for a `*` token, globally or through a `*` grant); a managed token may always revoke itself. Every replica rejects the token within 10 seconds. Tokens created by this token, directly or not, are revoked with it. Revoking a token that is no longer active (revoked or expired) changes nothing and records no audit event.
          */
         delete: operations["revokeToken"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/__admin/users/{name}/identity": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post?: never;
+        /**
+         * Release a user name
+         * @description A user name of the identity provider belongs to the subject (`sub`) that used it first; another subject with the same name is refused. This call forgets the subject and ends the sessions of the name, and the next identity that signs in with the name gets it, with every binding of the name. Needs every permission globally (role `admin`). Managed tokens that the user created stay valid: list them with `GET /__admin/tokens?createdBy=` and revoke them with `DELETE /__admin/tokens?createdBy=`. Other replicas follow within 10 seconds.
+         */
+        delete: operations["releaseUserName"];
         options?: never;
         head?: never;
         patch?: never;
@@ -3825,6 +3849,10 @@ export interface components {
             stopped: boolean;
             recordedStubs: number;
         };
+        ReleasedName: {
+            /** @description The name belonged to an identity of the provider and is free now. */
+            released: boolean;
+        };
         RemovedRequests: {
             /** Format: int64 */
             deleted: number;
@@ -3922,6 +3950,12 @@ export interface components {
             contentType?: string | null;
             bodyExcerpt: string;
             bodyBytes: number;
+        };
+        RevokedTokens: {
+            /** @description Ids of the tokens that were revoked, with the tokens they created. */
+            revoked: string[];
+            /** @description Active tokens of this creator that the caller may not revoke. */
+            skipped: number;
         };
         /** @enum {string} */
         Role: "viewer" | "editor" | "admin";
@@ -10014,6 +10048,15 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorBody"];
                 };
             };
+            /** @description Too many journal scans are running, or the scan exceeded FASTMOCK_JOURNAL_SCAN_TIMEOUT */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
         };
     };
     startRecording: {
@@ -12231,6 +12274,8 @@ export interface operations {
                 space?: string;
                 /** @description `active`, `expired` or `revoked`. */
                 status?: string;
+                /** @description Only tokens created by the principal with this name (`createdBy` of the token). */
+                createdBy?: string;
             };
             header?: never;
             path?: never;
@@ -12343,7 +12388,75 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorBody"];
                 };
             };
-            /** @description An active token or a static token has this name, or authentication is disabled (`FASTMOCK_AUTH_DISABLED=true`) */
+            /** @description An active token or a static token has this name, there are as many active tokens as `FASTMOCK_TOKENS_MAX_ACTIVE`, `FASTMOCK_TOKENS_MAX_PER_CREATOR` or `FASTMOCK_TOKENS_MAX_PER_SPACE` allow, or authentication is disabled (`FASTMOCK_AUTH_DISABLED=true`) */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description The creator created `FASTMOCK_TOKENS_MAX_PER_HOUR` tokens in the last hour */
+            429: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
+    revokeTokensOfCreator: {
+        parameters: {
+            query: {
+                /** @description Name of the principal that created the tokens (`createdBy` of a token). */
+                createdBy: string;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The revoked tokens */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["RevokedTokens"];
+                };
+            };
+            /** @description `createdBy` is missing */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description Missing or invalid token */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description Requires tokens:write */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description Authentication is disabled (`FASTMOCK_AUTH_DISABLED=true`) */
             409: {
                 headers: {
                     [name: string]: unknown;
@@ -12539,6 +12652,56 @@ export interface operations {
             };
             /** @description Authentication is disabled (`FASTMOCK_AUTH_DISABLED=true`) */
             409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
+    releaseUserName: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description User name */
+                name: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Done; `released` is false when the name had no identity */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ReleasedName"];
+                };
+            };
+            /** @description Missing or invalid token */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description Requires role admin */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description SSO is not configured */
+            404: {
                 headers: {
                     [name: string]: unknown;
                 };

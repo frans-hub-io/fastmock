@@ -249,7 +249,7 @@ Request patterns use FastMock's stub syntax (`urlPath`, `urlPathPattern`, `urlPa
 | matchers per pattern | 64 (same as stubs) |
 | time per scan | `FASTMOCK_JOURNAL_SCAN_TIMEOUT`, default 10 s |
 | work per scan | `FASTMOCK_JOURNAL_SCAN_MAX_WORK`, default 4 GiB of entry bytes × pattern weight |
-| scans running at once per replica | `FASTMOCK_JOURNAL_SCAN_CONCURRENCY`, default 2 |
+| scans running at once per replica | `FASTMOCK_JOURNAL_SCAN_CONCURRENCY`, default 2; one caller and one space hold at most half of them |
 | request body of `/requests/near-misses` | 1 MiB (body, query and headers) |
 
 The scan window is the reason to pass `since` (for example the test's start time): it keeps verification exact on

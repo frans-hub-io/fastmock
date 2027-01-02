@@ -9,7 +9,7 @@ description, and steps to reproduce. You will get an answer within five working 
 ## Principles
 
 - The control plane is separate from the mock traffic and always requires authentication.
-- Defaults are restrictive; anything that widens access is an explicit setting.
+- The control plane is closed by default; anything that widens access to it is an explicit setting.
 - Mock definitions are data, never code: no scripting engines, no file or environment access from templates.
 - Outgoing traffic follows one egress policy.
 - Secrets are masked wherever requests are recorded.

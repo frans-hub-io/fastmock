@@ -244,6 +244,7 @@ async fn kafka_consume(
     };
     let record_bytes = i32::try_from(max_bytes.max(64 * 1024)).unwrap_or(i32::MAX);
     loop {
+        let mut connected_at = None;
         let r: anyhow::Result<()> = async {
             let client = fastmock_kafka::KafkaPublisher::connect(&settings).await?;
             let mut cursors = Vec::new();
@@ -257,7 +258,7 @@ async fn kafka_consume(
                 s.last_error = None;
                 s.connects += 1;
             }
-            backoff.reset();
+            connected_at = Some(std::time::Instant::now());
             tracing::info!(source = %src.name, topics = ?src.topics, "Kafka capture subscribed");
             let wait = Duration::from_millis((1000 / cursors.len().max(1) as u64).max(100));
             loop {
@@ -292,21 +293,17 @@ async fn kafka_consume(
             }
         }
         .await;
-        let was = {
+        {
             let mut s = status.lock().unwrap_or_else(|e| e.into_inner());
-            let was = s.connected;
             s.connected = false;
             if let Err(e) = &r {
                 s.last_error = Some(fastmock_brokers::public_message(e));
             }
-            was
-        };
+        }
         match r {
             Ok(()) => return,
             Err(e) => {
-                if was {
-                    backoff.reset();
-                }
+                backoff.after_disconnect(connected_at.map(|t| t.elapsed()));
                 let delay = backoff.next_delay();
                 tracing::warn!(source = %src.name, error = %format!("{e:#}"), retry_in = ?delay, "Kafka capture interrupted");
                 tokio::select! {

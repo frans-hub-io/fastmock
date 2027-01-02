@@ -103,7 +103,7 @@ o-ok         sent    1         3            204
 o-flaky      sent    3         5            204
 o-bad        failed  1         5            400         unexpected status 400
 o-nosecret   failed  0         3                        callback could not be built: secret `not-allowed` is not configured
-o-meta       failed  1         3                        blocked by egress policy: address 169.254.169.254 is denied by FASTMOCK_CALLBACK_DENIED_CIDRS
+o-meta       failed  1         3                        blocked by egress policy: address 169.254.169.254 is denied by FASTMOCK_CALLBACK_DENIED_CIDRS or the built-in ranges
 o-down       failed  2         2                        request failed: error sending request for url (<url>): client error (Connect): tcp connect error: Connection refused (os error 111)
 ```
 
@@ -271,15 +271,16 @@ webhooks share one policy:
 - only `http` and `https`, no user name or password in the URL, no redirects, no proxy from the environment;
 - `FASTMOCK_CALLBACK_ALLOWED_HOSTS`, when set, lists the only host names allowed (`hooks.example.com`,
   `*.svc.cluster.local`);
-- `FASTMOCK_CALLBACK_DENIED_CIDRS` lists address ranges that are never contacted. The default covers loopback,
-  link-local (including cloud metadata endpoints), unspecified and multicast addresses. The check runs on the
+- loopback, link-local (including cloud metadata endpoints), unspecified and multicast addresses are never
+  contacted; `FASTMOCK_CALLBACK_DENIED_CIDRS` adds ranges, `FASTMOCK_CALLBACK_OPEN_BUILTIN_CIDRS` opens addresses of
+  the built-in ones ([Configuration](../operations/configuration.md#callbacks-and-outgoing-traffic)). The check runs on the
   addresses the name actually resolves to, inside the resolver, so a name cannot point somewhere else between the
   check and the connection.
 
 A callback whose host is not allowed, whose URL contains a literal IP in a denied range, or whose host name
 resolves only to denied addresses fails at once (no retries) with `lastError: "blocked by egress policy: ..."`
 and is counted as `fastmock_callbacks_total{result="blocked"}`, for example
-`blocked by egress policy: all addresses of localhost are denied by FASTMOCK_CALLBACK_DENIED_CIDRS`.
+`blocked by egress policy: all addresses of localhost are denied by FASTMOCK_CALLBACK_DENIED_CIDRS or the built-in ranges`.
 
 ### Callback URLs from the request
 
@@ -319,8 +320,8 @@ three rounds.
 
 Because loopback is denied by default, a callback to `http://localhost:8080/...` from FastMock to itself is
 blocked. Address the server by its service or host name instead (`http://fastmock:8080/...` in Docker Compose or
-Kubernetes). On a developer machine you can narrow the denied list, for example
-`FASTMOCK_CALLBACK_DENIED_CIDRS=169.254.0.0/16`.
+Kubernetes). On a developer machine you can open loopback with
+`FASTMOCK_CALLBACK_OPEN_BUILTIN_CIDRS=127.0.0.0/8,::1/128`.
 
 In Kubernetes, enforce the same boundary at the network level with `networkPolicy.egress`
 ([Helm](../operations/helm.md#networkpolicy)).

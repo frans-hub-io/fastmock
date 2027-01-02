@@ -1,9 +1,11 @@
 //! MIME building, address lists and template rendering shared by the provider APIs.
 
 use std::collections::BTreeSet;
+use std::sync::Mutex;
 
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD as B64;
+use fastmock_core::budget::{Client, Hold};
 use fastmock_core::mail::ProviderExtras;
 use mail_builder::MessageBuilder;
 use mail_builder::headers::address::Address;
@@ -142,25 +144,31 @@ pub fn check_fanout(shared: usize, count: usize) -> Result<(), Fail> {
 
 /// The byte budget of one call whose content is repeated per message: every built message (its raw
 /// size and its provider extras) and every per-message expansion is charged before or as it is made, and
-/// the call fails with [`Fail::TooLarge`] once [`MAX_FANOUT_BYTES`] are used up.
+/// the call fails with [`Fail::TooLarge`] once [`MAX_FANOUT_BYTES`] are used up, or when the [`Room`] of
+/// the call has none left.
 #[derive(Debug)]
-pub struct Fanout {
+pub struct Fanout<'a> {
     left: usize,
+    room: Option<&'a Room>,
 }
 
-impl Default for Fanout {
+impl Default for Fanout<'_> {
     fn default() -> Self {
         Self {
             left: MAX_FANOUT_BYTES,
+            room: None,
         }
     }
 }
 
-impl Fanout {
+impl<'a> Fanout<'a> {
     /// A budget for `count` messages sharing `shared` bytes ([`check_fanout`] first).
-    pub fn new(shared: usize, count: usize) -> Result<Self, Fail> {
+    pub fn new(shared: usize, count: usize, room: Option<&'a Room>) -> Result<Self, Fail> {
         check_fanout(shared, count)?;
-        Ok(Self::default())
+        Ok(Self {
+            room,
+            ..Self::default()
+        })
     }
 
     /// Charges `n` bytes.
@@ -170,7 +178,7 @@ impl Fanout {
             return Err(Fail::TooLarge);
         }
         self.left -= n;
-        Ok(())
+        self.room.map_or(Ok(()), |r| r.take(n))
     }
 
     /// Fails when `n` more bytes would not fit (an expansion about to be built), without charging them.
@@ -185,6 +193,44 @@ impl Fanout {
     pub fn message(&mut self, m: OutMessage) -> Result<OutMessage, Fail> {
         self.charge(m.raw.len().saturating_add(extras_bytes(&m.extras)?))?;
         Ok(m)
+    }
+}
+
+/// What the messages of one call hold of the server's memory budget.
+#[derive(Debug)]
+pub struct Room(Mutex<(Hold, bool)>);
+
+impl Room {
+    pub fn new(client: &Client) -> Self {
+        Self(Mutex::new((client.nothing(), false)))
+    }
+
+    fn lock(&self) -> std::sync::MutexGuard<'_, (Hold, bool)> {
+        self.0.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    fn take(&self, n: usize) -> Result<(), Fail> {
+        let mut g = self.lock();
+        let need = g.0.bytes().saturating_add(n);
+        if need > g.0.client().most() {
+            return Err(Fail::TooLarge);
+        }
+        g.0.try_set(need).map_err(|_| {
+            g.1 = true;
+            Fail::Internal("the server is busy".into())
+        })
+    }
+
+    /// Gives `n` bytes back.
+    pub fn give(&self, n: usize) {
+        let mut g = self.lock();
+        let left = g.0.bytes().saturating_sub(n);
+        let _ = g.0.try_set(left);
+    }
+
+    /// Whether the call failed because others hold the memory now.
+    pub fn busy(&self) -> bool {
+        self.lock().1
     }
 }
 

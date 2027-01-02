@@ -261,7 +261,7 @@ pub fn parse_batch(req: &Request<'_>, template: bool) -> Result<Parsed, Fail> {
         ));
     }
     let test = test_token(req);
-    let mut fan = super::build::Fanout::default();
+    let mut fan = super::build::Fanout::new(0, 1, req.room)?;
     let mut items = Vec::with_capacity(list.len());
     for m in list {
         items.push(match message(m, template, test, req.max_bytes) {
@@ -416,6 +416,7 @@ mod tests {
             body: &bytes,
             form: &[],
             max_bytes: 1 << 20,
+            room: None,
         };
         if batch {
             parse_batch(&req, template)
@@ -546,6 +547,7 @@ mod tests {
             body: b"{}",
             form: &[],
             max_bytes: 1 << 20,
+            room: None,
         };
         assert_eq!(failure(&parse_one(&req, false).unwrap_err()).status, 415);
     }

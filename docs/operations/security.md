@@ -93,12 +93,15 @@ Their life cycle:
 | Use | Static tokens are checked first; a value in the managed format is then looked up by hash. Each replica caches lookups for at most 10 seconds. The last use is recorded at most once per minute. |
 | Expiry | Mandatory: by default 90 days, or `FASTMOCK_TOKENS_MAX_DAYS` when lower; at most `FASTMOCK_TOKENS_MAX_DAYS` (365 by default). A token created by a managed token never outlives its creator. Checked on every request; expired tokens get `401` with `"details":["token expired"]` and count as `fastmock_admin_auth_failures_total{reason="expired"}`. |
 | Revocation | `DELETE /__admin/tokens/{id}` by a caller with `tokens:write` in every scope of the token, or by the token itself. Effective at once on the replica that handled it and within 10 seconds on all others. Revoking a token also revokes the tokens it created. Audited as `token.revoke`; later uses count as `reason="token"`. |
-| Clean-up | Revoked and expired tokens stay visible for 90 days, then they are deleted. |
+| Limits | `FASTMOCK_TOKENS_MAX_ACTIVE`, `_PER_CREATOR`, `_PER_SPACE` and `_PER_HOUR` bound how many tokens there are and how fast they are created ([Access control](access-control.md#managed-tokens)). |
+| Clean-up | Revoked and expired tokens stay visible for 90 days (the newest 5000 of them), then they are deleted. |
 
 Prefer managed tokens with short lifetimes for CI pipelines and people, scoped to the spaces they work in; keep
 static tokens for the few clients that must survive a database loss (the operator, monitoring). In memory mode
 managed tokens are lost on restart. Tokens created by an SSO user keep working after the user leaves or loses
-its groups; the token list shows the creator, so revoke a person's tokens as part of off-boarding. Watch
+its groups, and tokens created with a static token keep working after its entry is removed. The token list shows
+the creator: revoke the tokens of a person or of a static token with `DELETE /__admin/tokens?createdBy=<name>` as
+part of off-boarding and of token rotation. Watch
 `fastmock_api_tokens_active` (a cluster-wide count, read it with `max`) for tokens piling up.
 
 ## OIDC sign-in
@@ -112,7 +115,10 @@ account, and their groups decide what they may do. Design points:
   store is keyed by the SHA-256 of the cookie value, so a copy of Valkey does not contain usable cookies.
 - **Login integrity.** Each `state` is single-use and expires after 10 minutes; a login cookie ties the callback
   to the browser that started the login (no login CSRF); `return` accepts only relative paths under `/ui/` (no
-  open redirect). Starting logins is rate-limited per replica.
+  open redirect). Starting a login stores nothing. A code is exchanged only after the login cookie was opened with
+  its `state`, and each client has a share of the exchanges a replica runs at a time, so unfinished sign-ins of one
+  client do not hold up the others. Behind a proxy, set `FASTMOCK_ADMIN_TRUSTED_PROXIES` to its addresses so that
+  clients are told apart.
 - **Token validation.** Signatures are checked against the provider's JWKS with RS256, PS256, ES256 or EdDSA only;
   `none`, HMAC and `crit` headers are rejected, so a public key can never be used as an HMAC secret. `iss`, `aud`,
   `azp`, `exp`, `nbf`, `iat` and `nonce` are checked with 60 seconds of skew. Unknown key ids trigger at most one
@@ -120,7 +126,8 @@ account, and their groups decide what they may do. Design points:
   different from the client id), and tokens carrying a `nonce` (ID tokens) are not accepted there.
 - **Stable user identifiers.** Bind users by `sub` (or `oid` with Entra ID) rather than by `preferred_username`
   or `email`; with `email`, sign-in requires `email_verified: true`
-  ([choosing the username claim](access-control.md#choosing-the-username-claim)).
+  ([choosing the username claim](access-control.md#choosing-the-username-claim)). A user name belongs to the
+  provider account (`sub`) that signed in with it first, until an administrator releases it.
 - **CSRF.** Cookie-authenticated changes need `X-FastMock-Request: 1`, which a cross-site page cannot send without
   a CORS preflight that the admin port never grants, on top of the `Origin` check.
 - **No implicit access.** A user without a binding gets no session (and `403` with a bearer JWT); there is no
@@ -148,7 +155,9 @@ token files are read at start-up. To rotate without downtime:
    replaced one by one, the old token keeps working). With the operator: update the Secret referenced by
    `adminTokensSecret`; the operator notices the change and rolls the Deployment.
 3. Switch the clients to the new token.
-4. Remove the old entry and roll again.
+4. Remove the old entry and roll again. Managed tokens that were created with the old token stay valid; list them
+   with `GET /__admin/tokens?createdBy=<entry name>` and revoke them with `DELETE` on the same address when they
+   should end too.
 
 `fastmock_admin_auth_failures_total{reason="token"}` and `audit` log lines
 (`admin request rejected: missing or invalid token`) show clients that still use a removed token. The operator's
@@ -242,9 +251,9 @@ same rules:
 - redirects are never followed; proxy settings from the environment are ignored;
 - `FASTMOCK_CALLBACK_ALLOWED_HOSTS`: when set, only these host names (`hooks.example.com`) or suffixes
   (`*.svc.cluster.local`) are contacted;
-- `FASTMOCK_CALLBACK_DENIED_CIDRS`: address ranges that are never contacted. The default covers loopback,
-  link-local (cloud metadata endpoints), unspecified and multicast addresses; IPv4 addresses embedded in IPv6 are
-  checked as IPv4. The check runs on every resolved address inside the DNS resolver, so the address that is
+- built-in address ranges that are never contacted: loopback, link-local (cloud metadata endpoints), unspecified
+  and multicast addresses; IPv4 addresses embedded in IPv6 are checked as IPv4. `FASTMOCK_CALLBACK_DENIED_CIDRS`
+  adds ranges; `FASTMOCK_CALLBACK_OPEN_BUILTIN_CIDRS` opens addresses of the built-in ranges. The check runs on every resolved address inside the DNS resolver, so the address that is
   checked is the address that is connected to.
 - a callback whose scheme, host or port comes from a template (for example `{{request.json.callbackUrl}}`) may
   reach private, shared, loopback and link-local addresses (`10.0.0.0/8`, `172.16.0.0/12`, `192.168.0.0/16`,
@@ -296,18 +305,22 @@ binding). A name
 
 ## Redaction
 
-Before a request, a response or a callback is stored or shown, FastMock masks secrets as `***`:
+FastMock masks secrets as `***` in the request and response data it stores for display and shows. One set of rules
+applies everywhere:
 
 | Where | What is masked |
 |---|---|
 | Headers | Names in `FASTMOCK_REDACT_HEADERS` (authorization, cookies, API keys, signatures and more) and every header whose name contains `token`, `secret`, `password`, `key`, `signature`, `sig`, `hmac` or `credential`. `Authorization: Bearer x` becomes `Bearer ***`, keeping the scheme. |
-| Query strings | Parameters named in `FASTMOCK_REDACT_JSON_KEYS` (`?access_token=***`). |
-| JSON bodies | Values of keys in `FASTMOCK_REDACT_JSON_KEYS` at any depth (`password`, `token`, `client_secret`, `otp`, `pin`, `cvv`, ...). Key matching ignores case, `-` and `_`. |
-| Form, multipart and XML bodies | The same keys as form fields, multipart part names, XML elements and attributes. |
+| Query strings | Parameters named in `FASTMOCK_REDACT_JSON_KEYS` (`?access_token=***`), also nested (`user[password]`, `user.password`) and percent-encoded. |
+| URLs | User name and password, sensitive parameters of the query and of the fragment; also in header values such as `Location` and `Referer`. |
+| JSON bodies | Values of keys in `FASTMOCK_REDACT_JSON_KEYS` at any depth (`password`, `token`, `client_secret`, `otp`, `pin`, `cvv`, ...). Key matching ignores case, `-` and `_`. JSON, forms and URLs inside string values are masked too. |
+| Form, multipart and XML bodies | The same keys as form fields (also nested), multipart part names, XML elements and attributes. |
 | Logs | Callback URLs are logged without query strings; delivery errors never contain the URL. |
 
-Redaction is applied to the journal, `GET /__admin/callbacks`, the UI, near-miss reports and logs. Matching and
-templates always work on the original request.
+Redaction is applied to the journal, `GET /__admin/callbacks`, the request events, MCP answers, the UI, near-miss
+reports, contract-test excerpts, the audit log, logs and trace spans. Matching and templates always work on the
+original request. Names decide what is a secret: a secret in a field with an ordinary name is stored and shown as
+received, so add the names your services use.
 
 Viewers read stubs (`GET /stubs`, `/stubs/{id}`, `/export`, `/stubs/unused`, `POST /stubs/find-by-metadata`) with
 the same rules applied to the stub definition: matchers on sensitive headers, sensitive query and form parameter
@@ -315,8 +328,10 @@ names and all cookies show `{"equalTo": "***"}`; basic-auth passwords, sensitive
 `jsonBody`, callback and message bodies, metadata and text bodies, sensitive callback URL parameters and sensitive
 proxy, callback and message headers show `***`; `jsonPath` and `xpath` matchers that name a sensitive key have
 their expected value and quoted literals masked; multipart parts with a sensitive name have their content masked.
-Editors see stubs unchanged. Contract-test request and response excerpts are shown to editors only. Recording replaces sensitive request headers and body fields with
-"must be present" conditions instead of storing their values.
+Editors see stubs unchanged. Contract-test request and response excerpts are shown to editors only. Recording replaces sensitive request
+headers, parameters and body fields with "must be present" conditions instead of storing their values. Recorded
+responses are kept as the upstream sent them, because the mock has to replay them
+([Recording: secrets](../guide/recording.md#secrets)).
 
 Extend the lists for your domain (for example `FASTMOCK_REDACT_JSON_KEYS` with `iban,cardNumber`). Setting
 either variable replaces the default list, so include the defaults ([Configuration](configuration.md#request-journal)).
@@ -338,13 +353,19 @@ Templates are Handlebars with a fixed set of helpers:
 | Limit | Default | Setting |
 |---|---|---|
 | request body | 10 MiB | `FASTMOCK_MAX_BODY_BYTES` |
-| bodies in flight | 256 MiB (128 MiB in the chart) | `FASTMOCK_MAX_INFLIGHT_BODY_BYTES` |
+| data of open requests, calls and sessions | a quarter of the memory limit, half of it per client address | `FASTMOCK_MAX_INFLIGHT_BODY_BYTES` |
+| connections of the data port / per client address | by the memory limit, 8,192 / 4,096 with 512 MiB | `FASTMOCK_MAX_CONNECTIONS`, `FASTMOCK_MAX_CONNECTIONS_PER_IP` |
+| connections of the admin port / per client address | 1,024 / 256 | `FASTMOCK_ADMIN_MAX_CONNECTIONS`, `FASTMOCK_ADMIN_MAX_CONNECTIONS_PER_IP` |
+| request headers | 64 KiB | `FASTMOCK_MAX_HEADER_BYTES` |
 | time to send headers | 30 s | `FASTMOCK_HEADER_READ_TIMEOUT` |
 | HTTP/2 streams per connection | 200 | `FASTMOCK_HTTP2_MAX_CONCURRENT_STREAMS` |
 | gRPC request messages / bytes per call | 10,000 / 64 MiB (each message at most the request body limit, also after gzip) | `FASTMOCK_GRPC_MAX_STREAM_MESSAGES`, `FASTMOCK_GRPC_MAX_STREAM_BYTES` |
 | gRPC idle time / call duration | 60 s / 1 hour | `FASTMOCK_GRPC_STREAM_IDLE_TIMEOUT`, `FASTMOCK_GRPC_MAX_STREAM_DURATION` |
 | response and chaos delay | 15 min | `FASTMOCK_MAX_DELAY` |
-| journal write queue | 2,048 entries | `FASTMOCK_JOURNAL_QUEUE` |
+| journal write queue | 2,048 entries, 1/32 of the memory limit | `FASTMOCK_JOURNAL_QUEUE`, `FASTMOCK_JOURNAL_QUEUE_BYTES` |
+| journal size | an eighth of the memory limit in memory mode, 4 GiB per space with PostgreSQL | `FASTMOCK_JOURNAL_MAX_BYTES` |
+| callbacks kept in memory mode | 100,000 and 48 MiB | fixed |
+| scenario states kept in memory mode | 16 MiB, those that expire first go first | fixed |
 | matchers per stub | 64 | fixed |
 | JSON nodes parsed per request | 200,000 | fixed |
 | form parameters / multipart parts / cookies | 10,000 / 64 / 256 | fixed |
@@ -357,7 +378,8 @@ Templates are Handlebars with a fixed set of helpers:
 | mail session / idle time | 10 min / 30 s | `FASTMOCK_MAIL_SESSION_TIMEOUT`, `FASTMOCK_MAIL_IDLE_TIMEOUT` |
 
 Importers (OpenAPI, AsyncAPI, WireMock, MockServer, Postman, HAR, WSDL, GraphQL schemas, Microcks artifacts) have
-their own size, count and depth limits, listed on their pages. Panics in request handlers are caught and turned
+their own size, count and depth limits, listed on their pages; a YAML document may expand (with its aliases) to
+1,000,000 values and 32 MiB of text, in the operator to 200,000 values and 4 MiB. Panics in request handlers are caught and turned
 into `500 {"error":"internal error"}` (`fastmock_panics_total`); errors returned to clients never contain stack
 traces, file paths or SQL.
 
@@ -387,7 +409,7 @@ The [mail module](../guide/mail.md) is off until `FASTMOCK_MAIL_ENABLED=true`. W
   signing keys and URL passwords are write-only in the API.
 - **Viewing HTML.** Message HTML is served only by `/__admin/mail/messages/{id}/html` with
   `Content-Security-Policy: sandbox; default-src 'none'; img-src data:; style-src 'unsafe-inline'` and
-  `X-Content-Type-Options: nosniff`: no scripts, forms, frames or network requests, a unique origin, and no remote
+  `X-Content-Type-Options: nosniff`, and the web UI shows it with the same policy: no scripts, forms, frames or network requests, a unique origin, and no remote
   images unless a viewer asks for them with `images=allow`. Show it only in an `<iframe sandbox>` without
   `allow-scripts` and `allow-same-origin`. Raw messages and attachments are served as downloads with sanitised
   file names and `Content-Security-Policy: sandbox; default-src 'none'`.
@@ -457,7 +479,8 @@ FastMock sends no telemetry anywhere unless you configure an OTLP endpoint.
 
 ## Supply chain
 
-- Builds are reproducible from `Cargo.lock` (`cargo build --locked`) and pinned base images.
+- Builds are reproducible from `Cargo.lock` (`cargo build --locked`) and base images pinned by digest.
+- A release is built only from a commit on `main`, and a published version is never replaced by another commit.
 - Dependencies are checked against the RustSec advisory database (`cargo audit`) and kept current.
 - In your pipeline, build the image from source, scan it, generate an SBOM, sign it (for example with cosign),
   push it to your registry, and allow only that registry: in Kubernetes with an admission policy, and for the

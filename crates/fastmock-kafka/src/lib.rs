@@ -1,5 +1,6 @@
 use std::collections::{BTreeMap, HashMap};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration;
 
 use anyhow::Context;
@@ -351,7 +352,20 @@ impl SchemaRegistry {
             anyhow::bail!("schema registry URL must start with http:// or https://");
         }
         let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
-        let mut http = reqwest::Client::builder().timeout(Duration::from_secs(10));
+        let mut http = reqwest::Client::builder()
+            .timeout(Duration::from_secs(10))
+            .redirect(reqwest::redirect::Policy::custom(|attempt| {
+                let from = attempt.previous().last();
+                let same = from.is_some_and(|f| {
+                    f.host_str() == attempt.url().host_str()
+                        && (f.scheme() == attempt.url().scheme()
+                            || attempt.url().scheme() == "https")
+                });
+                match same && attempt.previous().len() <= 3 {
+                    true => attempt.follow(),
+                    false => attempt.error("the schema registry redirects to another host"),
+                }
+            }));
         if let Some(ca) = &opts.ca_file {
             for c in read_ca_bundle(ca)? {
                 http = http.add_root_certificate(reqwest::Certificate::from_der(c.as_ref())?);
@@ -407,7 +421,7 @@ impl SchemaRegistry {
         }
         let resp = req.send().await.context("schema registry is unreachable")?;
         let status = resp.status();
-        let body: Value = resp.json().await.unwrap_or(Value::Null);
+        let body = registry_answer(resp).await?;
         if !status.is_success() {
             tracing::debug!(%status, schema_id = id, body = %body, "schema registry refused a schema lookup");
             anyhow::bail!("schema registry returned {status} for schema id {id}");
@@ -451,7 +465,7 @@ impl SchemaRegistry {
         }
         let resp = req.send().await.context("schema registry is unreachable")?;
         let status = resp.status();
-        let body: Value = resp.json().await.unwrap_or(Value::Null);
+        let body = registry_answer(resp).await?;
         if !status.is_success() {
             tracing::debug!(%status, subject, body = %body, "schema registry refused a registration");
             anyhow::bail!("schema registry returned {status} for subject {subject}");
@@ -503,6 +517,25 @@ impl SchemaRegistry {
 /// set once; the first call wins. Returns the limit in force.
 pub fn limit_decode_allocation(max_body_bytes: usize) -> usize {
     apache_avro::util::max_allocation_bytes(max_body_bytes.max(64 * 1024))
+}
+
+/// Bytes one answer of the schema registry may have.
+const MAX_REGISTRY_ANSWER: usize = 4 * 1024 * 1024;
+
+/// The JSON body of a registry answer; `null` when it is not JSON.
+async fn registry_answer(mut resp: reqwest::Response) -> anyhow::Result<Value> {
+    let mut body = Vec::new();
+    while let Some(chunk) = resp
+        .chunk()
+        .await
+        .context("reading the schema registry answer failed")?
+    {
+        if body.len() + chunk.len() > MAX_REGISTRY_ANSWER {
+            anyhow::bail!("the schema registry answer is larger than {MAX_REGISTRY_ANSWER} bytes");
+        }
+        body.extend_from_slice(&chunk);
+    }
+    Ok(serde_json::from_slice(&body).unwrap_or(Value::Null))
 }
 
 /// Percent-encodes everything but unreserved characters, so a subject (an MQTT topic, say) stays one path segment.
@@ -722,9 +755,13 @@ impl Default for TopicCreation {
     }
 }
 
+/// Topics one process creates on first publish; their names may come from templates.
+const MAX_CREATED_TOPICS: usize = 1000;
+
 pub struct KafkaPublisher {
     client: Client,
     create_topics: Option<TopicCreation>,
+    created: AtomicUsize,
     partitions: Mutex<HashMap<String, i32>>,
     clients: Mutex<HashMap<(String, i32), Arc<PartitionClient>>>,
 }
@@ -740,6 +777,7 @@ impl KafkaPublisher {
         Ok(Self {
             client,
             create_topics: s.create_topics,
+            created: AtomicUsize::new(0),
             partitions: Mutex::new(HashMap::new()),
             clients: Mutex::new(HashMap::new()),
         })
@@ -758,7 +796,16 @@ impl KafkaPublisher {
             .map(|t| t.partitions.len() as i32);
         let n = match (found, self.create_topics) {
             (Some(n), _) => n,
-            (None, Some(c)) => self.create_topic(topic, c).await?,
+            (None, Some(c)) => {
+                if self.created.load(Ordering::Relaxed) >= MAX_CREATED_TOPICS {
+                    anyhow::bail!(
+                        "Kafka topic {topic} does not exist and this process already created {MAX_CREATED_TOPICS} topics"
+                    );
+                }
+                let n = self.create_topic(topic, c).await?;
+                self.created.fetch_add(1, Ordering::Relaxed);
+                n
+            }
             (None, None) => anyhow::bail!(
                 "Kafka topic {topic} does not exist (set FASTMOCK_KAFKA_CREATE_TOPICS=true to create it)"
             ),
@@ -878,17 +925,18 @@ impl KafkaPublisher {
                     if r.offset < *offset {
                         continue;
                     }
-                    *offset = r.offset + 1;
-                    if out.len() < max_records {
-                        out.push(ConsumedRecord {
-                            partition: pc.partition(),
-                            offset: r.offset,
-                            key: r.record.key,
-                            value: r.record.value,
-                            headers: r.record.headers,
-                            timestamp: r.record.timestamp,
-                        });
+                    if out.len() >= max_records {
+                        break;
                     }
+                    *offset = r.offset + 1;
+                    out.push(ConsumedRecord {
+                        partition: pc.partition(),
+                        offset: r.offset,
+                        key: r.record.key,
+                        value: r.record.value,
+                        headers: r.record.headers,
+                        timestamp: r.record.timestamp,
+                    });
                 }
             }
         }

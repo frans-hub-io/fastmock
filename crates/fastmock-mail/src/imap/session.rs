@@ -8,6 +8,7 @@ use std::time::Duration;
 
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD as B64;
+use fastmock_core::budget::Hold;
 use fastmock_core::mail::{
     Envelope, FlagOp, INBOX, MAX_KEYWORD_BYTES, MAX_KEYWORDS, MailEventKind, MailMessage,
     MailSource, MailSubscriptionError, MailboxDelivery, MailboxEntry, MailboxKey, folder_name,
@@ -25,7 +26,7 @@ use super::search::{Candidate, SearchDoc, matches};
 use super::{ImapServer, SessionEnd};
 use crate::config::MailConfig;
 use crate::mailbox_login::LoginOk;
-use crate::service::{AcceptError, Destination, Incoming, MailService};
+use crate::service::{AcceptError, Destination, Incoming, MESSAGE_COPIES, MailService};
 
 /// Most commands in one session.
 pub const MAX_COMMANDS: u32 = 10_000;
@@ -50,12 +51,18 @@ pub const MAX_PRELOGIN_LITERAL: usize = 1024;
 const MAX_FOLDER_NAME: usize = 255;
 const READ_CHUNK: usize = 16 * 1024;
 const FLUSH_AT: usize = 256 * 1024;
+/// Memory per message of the selected folder, counted above [`UNCOUNTED_MESSAGES`].
+const KNOWN_BYTES: usize = 96;
+const UNCOUNTED_MESSAGES: usize = 200;
 const SYSTEM_FLAGS: &str = "(\\Answered \\Flagged \\Deleted \\Seen \\Draft)";
 
 pub(crate) trait Stream: AsyncRead + AsyncWrite + Unpin + Send {}
 impl<T: AsyncRead + AsyncWrite + Unpin + Send> Stream for T {}
 
 type Io = Box<dyn Stream>;
+
+const NO_WRITE: &str = "[NOPERM] The token does not allow changing this mailbox (mail:write)";
+const BUSY: &str = "[UNAVAILABLE] The server is busy, try again later";
 
 #[derive(Debug)]
 enum Close {
@@ -307,6 +314,8 @@ pub(crate) struct Session<'a> {
     auth_failures: u32,
     commands: u32,
     bad_commands: u32,
+    /// What the selected folder, literals and answers hold of the budget.
+    held: Hold,
 }
 
 impl<'a> Session<'a> {
@@ -330,6 +339,7 @@ impl<'a> Session<'a> {
             utf8: false,
             user: None,
             selected: None,
+            held: srv.service.client(peer.ip()).nothing(),
             auth_failures: 0,
             commands: 0,
             bad_commands: 0,
@@ -484,6 +494,14 @@ impl<'a> Session<'a> {
                 (msg.len().saturating_add(len) > line_cap).then_some("Literal too large")
             };
             let refused = refused.or((literals > MAX_LITERALS).then_some("Too many literals"));
+            let large_append = append && len > line_cap;
+            let refused = match refused {
+                None if large_append && self.user.as_ref().is_some_and(|u| !u.access.write) => {
+                    Some(NO_WRITE)
+                }
+                None if large_append && !self.room(len).await => Some(BUSY),
+                r => r,
+            };
             if let Some(text) = refused {
                 if !sync {
                     return Err(self.bye_rejected("literal_too_large", "Literal too large"));
@@ -548,6 +566,26 @@ impl<'a> Session<'a> {
         c.join(" ")
     }
 
+    /// What the session holds between commands.
+    fn base(&self) -> usize {
+        match &self.selected {
+            Some(s) if s.known.len() > UNCOUNTED_MESSAGES => s.known.len() * KNOWN_BYTES,
+            _ => 0,
+        }
+    }
+
+    /// Makes room for handling `size` bytes of messages; `false` when there is none.
+    async fn room(&mut self, size: usize) -> bool {
+        let copies = size.saturating_mul(MESSAGE_COPIES);
+        let need = self.base().saturating_add(copies);
+        let need = need.min(self.held.client().most());
+        let ok = self.held.grow(need).await.is_ok();
+        if !ok {
+            rejected("busy");
+        }
+        ok
+    }
+
     fn bad_command(&mut self) -> Step {
         self.bad_commands += 1;
         if self.bad_commands >= MAX_BAD_COMMANDS {
@@ -570,6 +608,10 @@ impl<'a> Session<'a> {
             "* OK [CAPABILITY {caps}] FastMock IMAP4rev1 ready"
         ));
         loop {
+            let base = self.base();
+            if self.held.set(base).await.is_err() {
+                return Err(self.bye_rejected("busy", "The server is busy, try again later"));
+            }
             let framed = self.read_command().await?;
             self.commands += 1;
             if self.commands > MAX_COMMANDS {
@@ -748,19 +790,18 @@ impl<'a> Session<'a> {
     /// Why a session logged in with a read-only token may not run `cmd`.
     fn denied(&self, cmd: &Cmd) -> Option<&'static str> {
         let access = self.user.as_ref()?.access;
-        const WRITE: &str = "[NOPERM] The token does not allow changing this mailbox (mail:write)";
         match cmd {
             Cmd::Append { .. } | Cmd::Create(_) | Cmd::Delete(_) | Cmd::Copy { .. }
                 if !access.write =>
             {
-                Some(WRITE)
+                Some(NO_WRITE)
             }
             Cmd::Store { op, flags, .. }
                 if !access.write
                     && *op != StoreOp::Remove
                     && flags.iter().any(|f| f.eq_ignore_ascii_case("\\Deleted")) =>
             {
-                Some(WRITE)
+                Some(NO_WRITE)
             }
             Cmd::Expunge(_) if !access.can_expunge() => Some(
                 "[NOPERM] The token does not allow expunging messages (mail:write or mail:delete)",
@@ -1115,7 +1156,8 @@ impl<'a> Session<'a> {
         self.tagged(tag, "OK", "STATUS completed");
     }
 
-    async fn append(&mut self, tag: &str, name: &str, flags: Vec<String>, message: Vec<u8>) {
+    async fn append(&mut self, tag: &str, name: &str, flags: Vec<String>, mut message: Vec<u8>) {
+        message.shrink_to_fit();
         let key = self.key(name);
         let svc = self.srv.service.clone();
         let info = match svc.store.mailbox_info(&key).await {
@@ -1352,6 +1394,10 @@ impl<'a> Session<'a> {
             let Some(entry) = current.get(&u) else {
                 continue;
             };
+            if key.needs_message() && !self.room(entry.size as usize).await {
+                self.tagged(tag, "NO", BUSY);
+                return Ok(true);
+            }
             let doc = if key.needs_message() {
                 match load(&svc, space.as_deref(), entry).await {
                     Some(m) => Some(SearchDoc::build(&m.raw, &limits)),
@@ -1441,6 +1487,10 @@ impl<'a> Session<'a> {
             let Some(entry) = current.get(&u) else {
                 continue;
             };
+            if needs_message && !self.room(entry.size as usize).await {
+                self.tagged(tag, "NO", BUSY);
+                return Ok(true);
+            }
             let msg = if needs_message {
                 match load(&svc, space.as_deref(), entry).await {
                     Some(m) => Some(m),
@@ -1466,6 +1516,12 @@ impl<'a> Session<'a> {
                 let before = self.wbuf.len();
                 render_item(&mut self.wbuf, item, entry, view.as_ref(), utf8);
                 sent = sent.saturating_add(self.wbuf.len() - before);
+                let size = self.wbuf.len().saturating_add(entry.size as usize);
+                if size > FLUSH_AT && !self.room(size).await {
+                    self.wbuf.truncate(start);
+                    self.tagged(tag, "NO", BUSY);
+                    return Ok(true);
+                }
                 if sent > max_response {
                     self.wbuf.truncate(start);
                     rejected("fetch_too_large");
@@ -1483,6 +1539,9 @@ impl<'a> Session<'a> {
             }
             self.wbuf.extend_from_slice(b")\r\n");
             self.flush_if_large().await?;
+            if self.wbuf.is_empty() {
+                let _ = self.held.try_set(self.base().min(self.held.bytes()));
+            }
         }
         self.tagged(
             tag,

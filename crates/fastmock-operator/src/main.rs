@@ -54,8 +54,9 @@ async fn main() -> anyhow::Result<()> {
         admin_url_template: std::env::var("FASTMOCK_OPERATOR_ADMIN_URL_TEMPLATE")
             .unwrap_or_else(|_| "http://{name}-admin.{namespace}.svc:9090".into()),
         images: policy::ImagePolicy::new(
-            &std::env::var("FASTMOCK_OPERATOR_SERVER_IMAGE")
-                .unwrap_or_else(|_| concat!("fastmock:", env!("CARGO_PKG_VERSION")).into()),
+            &std::env::var("FASTMOCK_OPERATOR_SERVER_IMAGE").unwrap_or_else(|_| {
+                concat!("docker.io/franshub/fastmock:", env!("CARGO_PKG_VERSION")).into()
+            }),
             &std::env::var("FASTMOCK_OPERATOR_ALLOWED_IMAGE_PREFIXES").unwrap_or_default(),
         ),
         space_from_namespace: policy::bool_env("FASTMOCK_OPERATOR_SPACE_FROM_NAMESPACE")?,

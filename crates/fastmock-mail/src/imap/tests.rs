@@ -1003,14 +1003,25 @@ async fn read_only_tokens_cannot_change_the_mailbox() {
 #[tokio::test]
 async fn failed_logins_are_throttled_across_connections() {
     let srv = Fixture::new().server();
+    srv.service
+        .store
+        .set_mailbox_password(
+            Some("billing"),
+            BOX,
+            Some(&crate::mailbox_login::hash_password_with("secret", 1000)),
+        )
+        .await
+        .unwrap();
     for i in 0..5 {
         let (mut c, _h) = connect(&srv).await;
         let (_, t) = c.cmd(&format!("a{i}"), &format!("LOGIN {BOX} wrong")).await;
         assert!(t.contains("NO"), "{t}");
     }
     let (mut c, _h) = connect(&srv).await;
-    let (_, t) = c.cmd("b", &format!("LOGIN {BOX} tok-billing")).await;
+    let (_, t) = c.cmd("b", &format!("LOGIN {BOX} secret")).await;
     assert_eq!(t, "b NO [AUTHENTICATIONFAILED] Authentication failed");
+    let (_, t) = c.cmd("c", &format!("LOGIN {BOX} tok-billing")).await;
+    assert!(t.starts_with("c OK"), "a managed token still works: {t}");
 }
 
 #[tokio::test]

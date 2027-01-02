@@ -49,8 +49,8 @@ pub const COUNTER_PREFIX: &str = "stub:";
 const COUNTER_TTL: Duration = Duration::from_secs(30 * 24 * 3600);
 const FILE_CACHE_TTL: Duration = Duration::from_secs(2);
 const FILE_CACHE_MAX_ENTRIES: usize = 256;
+/// Default of [`Engine::with_file_cache`].
 const FILE_CACHE_MAX_BYTES: usize = 64 * 1024 * 1024;
-const FILE_CACHE_MAX_ENTRY: usize = 16 * 1024 * 1024;
 const SETTINGS_TTL: Duration = Duration::from_secs(2);
 
 #[derive(Debug, thiserror::Error)]
@@ -226,10 +226,20 @@ pub struct Engine {
     revision: AtomicI64,
     reload_lock: tokio::sync::Mutex<()>,
     files: std::sync::Mutex<FileCache>,
+    files_max: usize,
     settings: RwLock<(Instant, Arc<GlobalSettings>)>,
     ownership: RwLock<Arc<crate::ownership::Ownership>>,
     /// Some loaded stub matches MCP calls (`request.mcp`), so paths may serve mocked MCP servers.
     has_mcp: std::sync::atomic::AtomicBool,
+    metric_names: std::sync::atomic::AtomicBool,
+}
+
+/// The label `key` of a metric, or none when metrics do not carry names.
+pub fn metric_label(names: bool, key: &'static str, name: &str) -> Vec<metrics::Label> {
+    match names {
+        true => vec![metrics::Label::new(key, name.to_string())],
+        false => Vec::new(),
+    }
 }
 
 pub const SCENARIO_PREFIX: &str = "scenario:";
@@ -267,13 +277,21 @@ impl Engine {
             revision: AtomicI64::new(i64::MIN),
             reload_lock: tokio::sync::Mutex::new(()),
             files: std::sync::Mutex::new(HashMap::new()),
+            files_max: FILE_CACHE_MAX_BYTES,
             settings: RwLock::new((
                 Instant::now() - SETTINGS_TTL * 2,
                 Arc::new(GlobalSettings::default()),
             )),
             ownership: RwLock::new(Arc::default()),
             has_mcp: std::sync::atomic::AtomicBool::new(false),
+            metric_names: std::sync::atomic::AtomicBool::new(false),
         }
+    }
+
+    /// Keeps at most `bytes` of response files for reuse, and a quarter of it per file.
+    pub fn with_file_cache(mut self, bytes: usize) -> Self {
+        self.files_max = bytes;
+        self
     }
 
     pub fn templates(&self) -> &Arc<Templates> {
@@ -348,8 +366,10 @@ impl Engine {
             if set > 0 {
                 return Err(format!("{at}a proxy response must not define a body"));
             }
-            if !(p.base_url.starts_with("http://") || p.base_url.starts_with("https://")) {
-                return Err(format!("{at}proxy.baseUrl must be an http(s) URL"));
+            if !crate::outbound::http_base_url(&p.base_url) {
+                return Err(format!(
+                    "{at}proxy.baseUrl must be an http(s) URL with a host"
+                ));
             }
             if let Some(k) = p
                 .additional_headers
@@ -648,6 +668,16 @@ impl Engine {
         *self.settings.write().unwrap() = (Instant::now(), Arc::new(s));
     }
 
+    /// Whether metrics carry the names of stubs (off by default).
+    pub fn set_metric_names(&self, on: bool) {
+        self.metric_names.store(on, Ordering::Relaxed);
+    }
+
+    /// The label `key` of a metric when metrics carry names, otherwise none.
+    pub fn metric_label(&self, key: &'static str, name: &str) -> Vec<metrics::Label> {
+        metric_label(self.metric_names.load(Ordering::Relaxed), key, name)
+    }
+
     /// Paths and hosts owned by spaces; requests under them skip the stubs of other spaces.
     pub fn set_ownership(&self, o: crate::ownership::Ownership) {
         *self.ownership.write().unwrap() = Arc::new(o);
@@ -700,8 +730,8 @@ impl Engine {
             .filter_map(|(_, f)| f.as_ref().map(|f| f.bytes.len()))
             .sum();
         let size = loaded.as_ref().map(|f| f.bytes.len()).unwrap_or(0);
-        if size <= FILE_CACHE_MAX_ENTRY {
-            if cache.len() >= FILE_CACHE_MAX_ENTRIES || cached + size > FILE_CACHE_MAX_BYTES {
+        if size <= self.files_max / 4 {
+            if cache.len() >= FILE_CACHE_MAX_ENTRIES || cached + size > self.files_max {
                 cache.clear();
             }
             cache.insert(cache_key, (Instant::now(), loaded.clone()));
@@ -827,8 +857,11 @@ impl Engine {
                             .name
                             .clone()
                             .unwrap_or_else(|| cs.stub.id.to_string());
-                        metrics::counter!("fastmock_stub_exhausted_total", "stub" => label)
-                            .increment(1);
+                        metrics::counter!(
+                            "fastmock_stub_exhausted_total",
+                            self.metric_label("stub", &label)
+                        )
+                        .increment(1);
                         continue;
                     }
                     times_key = Some(key);
@@ -1151,6 +1184,7 @@ impl Engine {
                 );
             }
             job.url = t.render_in(&c.url, ctx)?;
+            job.templated_host |= crate::outbound::destination_moved(&c.url, &job.url);
             for (k, v) in &c.headers {
                 job.headers.insert(k.clone(), t.render_in(v, ctx)?);
             }

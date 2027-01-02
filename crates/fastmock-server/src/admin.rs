@@ -6,13 +6,16 @@ use axum::http::{HeaderValue, StatusCode, header};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post, put};
 use axum::{Router, middleware};
-use fastmock_core::{CallbackFilter, CapturedRequest, JournalFilter, SpaceFilter, Stub};
+use fastmock_core::{
+    BodyMatcher, CallbackFilter, CapturedRequest, JournalFilter, SpaceFilter, StringMatcher, Stub,
+};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use uuid::Uuid;
 
 use crate::access::Permission;
 use crate::auth::{Principal, admin_auth};
+use crate::redact::{MASK, Redactor};
 use crate::spaces::{self, SpaceQuery};
 use crate::state::AppState;
 
@@ -184,14 +187,14 @@ pub async fn refresh(app: &AppState) -> ApiResult<()> {
     Ok(())
 }
 
-fn masked_matcher() -> fastmock_core::model::StringMatcher {
-    fastmock_core::model::StringMatcher {
-        equal_to: Some(crate::redact::MASK.to_string()),
+fn masked_matcher() -> StringMatcher {
+    StringMatcher {
+        equal_to: Some(MASK.to_string()),
         ..Default::default()
     }
 }
 
-fn mentions_sensitive_key(r: &crate::redact::Redactor, expr: &str) -> bool {
+fn mentions_sensitive_key(r: &Redactor, expr: &str) -> bool {
     expr.split(|c: char| !(c.is_ascii_alphanumeric() || c == '_' || c == '-'))
         .any(|t| !t.is_empty() && r.sensitive_key(t))
 }
@@ -202,26 +205,30 @@ fn mask_quoted_literals(expr: &str) -> String {
     QUOTED
         .replace_all(expr, |c: &regex::Captures| {
             let q = &c[0][..1];
-            format!("{q}{}{q}", crate::redact::MASK)
+            format!("{q}{MASK}{q}")
         })
         .into_owned()
 }
 
-fn mask_text_opt(r: &crate::redact::Redactor, v: &mut Option<String>) {
+fn mask_str(r: &Redactor, t: &mut String) {
+    *t = r.mask_text(&r.scrub(t));
+}
+
+fn mask_text_opt(r: &Redactor, v: &mut Option<String>) {
     if let Some(t) = v {
-        *t = r.mask_text(t);
+        mask_str(r, t);
     }
 }
 
-fn mask_json_opt(r: &crate::redact::Redactor, v: &mut Option<Value>) {
+fn mask_json_opt(r: &Redactor, v: &mut Option<Value>) {
     if let Some(j) = v {
         r.json(j);
     }
 }
 
 fn mask_named_matchers(
-    r: &crate::redact::Redactor,
-    m: &mut std::collections::BTreeMap<String, fastmock_core::model::StringMatcher>,
+    r: &Redactor,
+    m: &mut std::collections::BTreeMap<String, StringMatcher>,
     sensitive: impl Fn(&str) -> bool,
 ) {
     for (k, v) in m.iter_mut() {
@@ -233,8 +240,13 @@ fn mask_named_matchers(
     }
 }
 
-fn mask_string_matcher(r: &crate::redact::Redactor, m: &mut fastmock_core::model::StringMatcher) {
-    for t in [&mut m.equal_to, &mut m.contains] {
+fn mask_string_matcher(r: &Redactor, m: &mut StringMatcher) {
+    for t in [
+        &mut m.equal_to,
+        &mut m.contains,
+        &mut m.matches,
+        &mut m.does_not_match,
+    ] {
         mask_text_opt(r, t);
     }
     for x in m.and.iter_mut().chain(m.or.iter_mut()) {
@@ -243,112 +255,226 @@ fn mask_string_matcher(r: &crate::redact::Redactor, m: &mut fastmock_core::model
     if let Some(n) = &mut m.not {
         mask_string_matcher(r, n);
     }
-    for list in [&mut m.has_exactly, &mut m.includes].into_iter().flatten() {
+    for list in [&mut m.has_exactly, &mut m.includes, &mut m.all_values]
+        .into_iter()
+        .flatten()
+    {
         for x in list.iter_mut() {
             mask_string_matcher(r, x);
         }
     }
 }
 
-fn mask_body_matchers(r: &crate::redact::Redactor, body: &mut [fastmock_core::BodyMatcher]) {
+/// Masks every value of a matcher whose place is sensitive (`$.password`).
+fn mask_whole_body_matcher(b: &mut BodyMatcher) {
+    for t in [
+        &mut b.equal_to,
+        &mut b.contains,
+        &mut b.matches,
+        &mut b.equal_to_xml,
+        &mut b.binary_equal_to,
+    ] {
+        if t.is_some() {
+            *t = Some(MASK.to_string());
+        }
+    }
+    for v in [&mut b.equal_to_json, &mut b.json_schema] {
+        if v.is_some() {
+            *v = Some(json!(MASK));
+        }
+    }
+    for path in [&mut b.json_path, &mut b.xpath].into_iter().flatten() {
+        *path = mask_quoted_literals(path);
+    }
+    if b.value.is_some() {
+        b.value = Some(masked_matcher());
+    }
+    if let Some(v) = &mut b.value_body {
+        mask_whole_body_matcher(v);
+    }
+}
+
+fn mask_body_matchers(r: &Redactor, body: &mut [BodyMatcher]) {
     for b in body {
         mask_text_opt(r, &mut b.equal_to);
         mask_text_opt(r, &mut b.contains);
         mask_text_opt(r, &mut b.matches);
         mask_text_opt(r, &mut b.equal_to_xml);
         mask_json_opt(r, &mut b.equal_to_json);
-        mask_json_opt(r, &mut b.json_schema);
-        for path in [&mut b.json_path, &mut b.xpath].into_iter().flatten() {
-            if mentions_sensitive_key(r, path) {
-                *path = mask_quoted_literals(path);
-                if b.value.is_some() {
-                    b.value = Some(masked_matcher());
-                }
-            }
+        mask_schema_opt(r, &mut b.json_schema);
+        mask_base64_opt(r, &mut b.binary_equal_to);
+        let sensitive = [&b.json_path, &b.xpath]
+            .into_iter()
+            .flatten()
+            .any(|p| mentions_sensitive_key(r, p));
+        if sensitive {
+            mask_whole_body_matcher(b);
         }
         if let Some(v) = &mut b.value {
             mask_string_matcher(r, v);
         }
+        if let Some(v) = &mut b.value_body {
+            mask_body_matchers(r, std::slice::from_mut(v.as_mut()));
+        }
     }
 }
 
-fn mask_url(r: &crate::redact::Redactor, url: &mut String) {
-    if let Some((base, query)) = url.split_once('?') {
-        let (query, fragment) = match query.split_once('#') {
-            Some((q, f)) => (q, Some(f)),
-            None => (query, None),
-        };
-        let mut out = format!("{base}?{}", r.query(query));
-        if let Some(f) = fragment {
-            out.push('#');
-            out.push_str(f);
+/// A JSON Schema names sensitive properties without holding their values, except in the keywords that
+/// list values.
+fn mask_schema_opt(r: &Redactor, v: &mut Option<Value>) {
+    fn literals(r: &Redactor, v: &mut Value, sensitive: bool) {
+        match v {
+            Value::Object(m) => {
+                for (k, x) in m.iter_mut() {
+                    let value = matches!(
+                        k.as_str(),
+                        "const" | "enum" | "default" | "example" | "examples" | "pattern"
+                    );
+                    if value && sensitive && !x.is_object() {
+                        *x = match x {
+                            Value::Array(_) => json!([MASK]),
+                            _ => json!(MASK),
+                        };
+                    } else if value {
+                        r.json(x);
+                    } else {
+                        literals(r, x, sensitive || r.sensitive_key(k));
+                    }
+                }
+            }
+            Value::Array(a) => a.iter_mut().for_each(|x| literals(r, x, sensitive)),
+            Value::String(s) => mask_str(r, s),
+            _ => {}
         }
-        *url = out;
+    }
+    if let Some(v) = v {
+        literals(r, v, false);
     }
 }
 
-fn mask_response(r: &crate::redact::Redactor, resp: &mut fastmock_core::ResponseDef) {
-    for (k, v) in resp.headers.iter_mut() {
-        if r.sensitive_header(k) {
-            *v = crate::redact::MASK.to_string();
-        } else {
-            *v = r.mask_text(v);
+/// Text in base64 is masked like other text; binary content stays as it is.
+fn mask_base64_opt(r: &Redactor, v: &mut Option<String>) {
+    use base64::Engine as _;
+    let b64 = base64::engine::general_purpose::STANDARD;
+    if let Some(t) = v
+        && let Ok(bytes) = b64.decode(t.trim())
+        && let Ok(text) = std::str::from_utf8(&bytes)
+    {
+        let shown = r.mask_text(&r.scrub(text));
+        if shown != text {
+            *t = b64.encode(shown);
         }
     }
+}
+
+fn mask_grpc_status(r: &Redactor, s: &mut Option<fastmock_core::grpc_model::GrpcStatus>) {
+    if let Some(s) = s {
+        mask_text_opt(r, &mut s.message);
+        s.details.iter_mut().for_each(|d| r.json(d));
+    }
+}
+
+fn mask_response(r: &Redactor, resp: &mut fastmock_core::ResponseDef) {
+    mask_header_values(r, &mut resp.headers);
     mask_text_opt(r, &mut resp.body);
     mask_json_opt(r, &mut resp.json_body);
+    mask_base64_opt(r, &mut resp.base64_body);
     if let Some(px) = &mut resp.proxy {
+        px.base_url = r.url(&px.base_url);
         mask_header_values(r, &mut px.additional_headers);
     }
     if let Some(events) = &mut resp.sse {
         for e in events {
-            e.data = r.mask_text(&e.data);
+            mask_str(r, &mut e.data);
         }
     }
     if let Some(ws) = &mut resp.websocket {
         for m in &mut ws.messages {
-            m.data = r.mask_text(&m.data);
+            mask_str(r, &mut m.data);
         }
         for reply in &mut ws.on_message {
+            if let Some(m) = &mut reply.matcher {
+                mask_string_matcher(r, m);
+            }
             mask_text_opt(r, &mut reply.reply);
+        }
+    }
+    if let Some(g) = &mut resp.grpc {
+        mask_header_values(r, &mut g.trailers);
+        mask_grpc_status(r, &mut g.status);
+        g.messages.iter_mut().for_each(|m| r.json(&mut m.json_body));
+        for rule in &mut g.on_message {
+            mask_body_matchers(r, &mut rule.matcher);
+            mask_grpc_status(r, &mut rule.status);
+            rule.messages
+                .iter_mut()
+                .for_each(|m| r.json(&mut m.json_body));
         }
     }
 }
 
-fn mask_header_values(
-    r: &crate::redact::Redactor,
-    m: &mut std::collections::BTreeMap<String, String>,
-) {
+fn mask_header_values(r: &Redactor, m: &mut std::collections::BTreeMap<String, String>) {
     for (k, v) in m.iter_mut() {
-        if r.sensitive_header(k) {
-            *v = crate::redact::MASK.to_string();
-        }
+        *v = if r.sensitive_header(k) {
+            MASK.to_string()
+        } else {
+            r.header_value(k, v)
+        };
     }
 }
 
 /// Masks credentials in a stub for principals that may only read: the same rules as the request
 /// journal (sensitive header names, sensitive query, form and JSON key names, all cookies, basic
-/// auth passwords, secrets inside bodies) applied to matchers, responses, proxies, callbacks and
-/// messages.
-pub fn mask_stub_secrets(r: &crate::redact::Redactor, s: &mut Stub) {
+/// auth passwords, secrets inside URLs and bodies) applied to matchers, responses, proxies, callbacks
+/// and messages.
+pub fn mask_stub_secrets(r: &Redactor, s: &mut Stub) {
     let req = &mut s.request;
     if let Some(b) = &mut req.basic_auth {
-        b.password = crate::redact::MASK.to_string();
+        b.password = MASK.to_string();
     }
     mask_named_matchers(r, &mut req.headers, |k| r.sensitive_header(k));
-    mask_named_matchers(r, &mut req.query, |k| r.sensitive_key(k));
-    mask_named_matchers(r, &mut req.form_parameters, |k| r.sensitive_key(k));
+    for m in [
+        &mut req.query,
+        &mut req.form_parameters,
+        &mut req.path_params,
+    ] {
+        mask_named_matchers(r, m, |k| r.sensitive_key(k));
+    }
     mask_named_matchers(r, &mut req.cookies, |_| true);
     if let Some(u) = &mut req.url {
-        mask_url(r, u);
+        *u = r.url(u);
+    }
+    mask_text_opt(r, &mut req.url_pattern);
+    if let Some(p) = &mut req.url_path {
+        *p = r.path(p);
+    }
+    if let Some(g) = &mut req.graphql {
+        for m in [&mut g.operation_name, &mut g.query, &mut g.root_field]
+            .into_iter()
+            .flatten()
+        {
+            mask_string_matcher(r, m);
+        }
+    }
+    if let Some(m) = &mut req.mcp {
+        mask_body_matchers(r, &mut m.arguments);
+    }
+    if let Some(g) = &mut req.grpc {
+        for list in [
+            &mut g.every_message,
+            &mut g.any_message,
+            &mut g.last_message,
+        ] {
+            mask_body_matchers(r, list);
+        }
     }
     mask_body_matchers(r, &mut req.body);
     for part in &mut req.multipart {
         let secret_part = part.name.as_deref().is_some_and(|n| r.sensitive_key(n));
         mask_named_matchers(r, &mut part.headers, |k| r.sensitive_header(k));
         if secret_part {
-            part.body = vec![fastmock_core::BodyMatcher {
-                equal_to: Some(crate::redact::MASK.to_string()),
+            part.body = vec![BodyMatcher {
+                equal_to: Some(MASK.to_string()),
                 ..Default::default()
             }];
         } else {
@@ -360,7 +486,7 @@ pub fn mask_stub_secrets(r: &crate::redact::Redactor, s: &mut Stub) {
         mask_response(r, resp);
     }
     for c in &mut s.callbacks {
-        mask_url(r, &mut c.url);
+        c.url = r.url(&c.url);
         mask_header_values(r, &mut c.headers);
         mask_text_opt(r, &mut c.body);
         mask_json_opt(r, &mut c.json_body);
@@ -369,6 +495,12 @@ pub fn mask_stub_secrets(r: &crate::redact::Redactor, s: &mut Stub) {
         mask_header_values(r, &mut m.headers);
         mask_text_opt(r, &mut m.value);
         mask_json_opt(r, &mut m.json_value);
+    }
+    if let Some(m) = &mut s.mcp
+        && let Some(e) = &mut m.error
+    {
+        mask_str(r, &mut e.message);
+        mask_json_opt(r, &mut e.data);
     }
     mask_json_opt(r, &mut s.metadata);
 }
@@ -1371,13 +1503,18 @@ pub async fn count_requests(
     let mut f: JournalFilter = q.into();
     f.normalize().map_err(bad)?;
     f.spaces = sel;
-    count_bounded(&app, f).await
+    count_bounded(&app, &p, f).await
 }
 
-async fn count_bounded(app: &AppState, f: JournalFilter) -> ApiResult<Json<CountResult>> {
+async fn count_bounded(
+    app: &AppState,
+    p: &Principal,
+    f: JournalFilter,
+) -> ApiResult<Json<CountResult>> {
+    let turn = crate::journal_api::scan_turn(app, "count", p, &f.spaces).await?;
     let store = app.stores.journal.clone();
     let rt = tokio::runtime::Handle::current();
-    let count = crate::journal_api::run_bounded(app, "count", move |b| {
+    let count = crate::journal_api::run_bounded(app, "count", turn, move |b| {
         b.charge(0)?;
         Ok(rt.block_on(store.count(&f)))
     })
@@ -1406,7 +1543,7 @@ pub async fn count_requests_post(
 ) -> ApiResult<Json<CountResult>> {
     f.normalize().map_err(bad)?;
     f.spaces = spaces::select(&app, &p, Permission::JournalRead, q.space.as_deref())?;
-    count_bounded(&app, f).await
+    count_bounded(&app, &p, f).await
 }
 
 #[utoipa::path(
@@ -1504,7 +1641,8 @@ pub async fn near_misses(
         ));
     }
     let engine = app.engine.clone();
-    let near_misses = crate::journal_api::run_bounded(&app, "near_misses", move |budget| {
+    let turn = crate::journal_api::scan_turn(&app, "near_misses", &p, &sel).await?;
+    let near_misses = crate::journal_api::run_bounded(&app, "near_misses", turn, move |budget| {
         budget.charge(size as u64)?;
         let req = CapturedRequest::new(
             &b.method,
@@ -1542,7 +1680,7 @@ pub struct CallbackList {
 #[utoipa::path(
     get, path = "/__admin/callbacks", tag = "callbacks", operation_id = "listCallbacks",
     summary = "List callback deliveries",
-    description = "Newest first. Sensitive headers and body fields are masked.",
+    description = "Newest first. Sensitive headers, URL parameters and body fields are masked.",
     params(CallbacksQuery),
     responses(
         (status = 200, description = "Callback jobs", body = CallbackList),
@@ -1577,6 +1715,7 @@ pub async fn list_callbacks(
             .redactor
             .headers(j.headers.iter().map(|(k, v)| (k.as_str(), v.as_str())));
         j.headers = redacted;
+        j.url = app.redactor.url(&j.url);
         j.body = app.redactor.body(
             j.body.as_bytes(),
             j.headers.get("content-type").map(String::as_str),
@@ -2591,6 +2730,7 @@ pub async fn recording_start(
             None,
         )
         .await?;
+    let rec = rec.shown(&app.redactor);
     audit_event(
         &app,
         &p,
@@ -2662,7 +2802,9 @@ pub async fn recording_stop(
 )]
 pub async fn recording_status(State(app): State<AppState>) -> Json<RecordingStatus> {
     Json(RecordingStatus {
-        recording: crate::proxy::active_recording(&app).await,
+        recording: crate::proxy::active_recording(&app)
+            .await
+            .map(|r| r.shown(&app.redactor)),
     })
 }
 
@@ -3017,6 +3159,7 @@ pub fn router(app: AppState, plugin_admin: Vec<(String, Router)>) -> Router {
         .merge(crate::services::routes())
         .merge(crate::admin_core::routes())
         .merge(crate::tokens::routes())
+        .merge(crate::oidc::routes::admin_routes())
         .merge(crate::mail_api::routes())
         .merge(crate::capture::api::routes())
         .merge(crate::mail_chaos_api::routes())

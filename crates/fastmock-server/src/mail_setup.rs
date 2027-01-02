@@ -5,6 +5,7 @@ use std::sync::{Arc, Weak};
 use std::time::Duration;
 
 use anyhow::Context;
+use fastmock_core::budget::Budget;
 use fastmock_core::mail::{LocalMailEvents, LoginFailures, MailEvents, MailStore, MemoryMailStore};
 use fastmock_mail::MailService;
 use fastmock_store::{PgMailStore, PgStore, ValkeyMailEvents, valkey_client};
@@ -36,7 +37,9 @@ pub async fn backends(cfg: &Config, pg: Option<&PgStore>) -> anyhow::Result<Mail
     let limits = cfg.mail.as_ref().map(|m| m.retention).unwrap_or_default();
     Ok(match &cfg.storage {
         StorageKind::Memory => MailBackends {
-            store: Arc::new(MemoryMailStore::with_limits(limits)),
+            store: Arc::new(
+                MemoryMailStore::with_limits(limits).with_max_total(cfg.limits.mail_memory_bytes),
+            ),
             events: Arc::new(LocalMailEvents::new(EVENT_BUFFER)),
             login_failures: None,
         },
@@ -50,7 +53,7 @@ pub async fn backends(cfg: &Config, pg: Option<&PgStore>) -> anyhow::Result<Mail
             let store = Arc::new(
                 PgMailStore::new(pg.pool().clone()).with_max_mailboxes(limits.max_mailboxes),
             );
-            tokio::spawn(report_usage(Arc::downgrade(&store)));
+            tokio::spawn(report_usage(Arc::downgrade(&store), cfg.metrics_names));
             let client = valkey_client(
                 valkey_url,
                 options.valkey_username.as_deref(),
@@ -70,14 +73,22 @@ pub async fn backends(cfg: &Config, pg: Option<&PgStore>) -> anyhow::Result<Mail
 }
 
 /// Sets `fastmock_mail_messages` and `fastmock_mail_storage_bytes` per area every minute while the store
-/// lives. Every replica reports the same cluster-wide values.
-async fn report_usage(store: Weak<PgMailStore>) {
+/// lives, and their sums when metrics do not carry names. Every replica reports the same cluster-wide
+/// values.
+async fn report_usage(store: Weak<PgMailStore>, names: bool) {
     let mut labels: BTreeSet<String> = BTreeSet::new();
     loop {
         let Some(s) = store.upgrade() else {
             return;
         };
         match s.usage().await {
+            Ok(usage) if !names => {
+                let (messages, bytes) = usage.iter().fold((0.0, 0.0), |(m, b), u| {
+                    (m + u.messages as f64, b + u.bytes as f64)
+                });
+                metrics::gauge!("fastmock_mail_messages").set(messages);
+                metrics::gauge!("fastmock_mail_storage_bytes").set(bytes);
+            }
             Ok(usage) => {
                 let mut now = BTreeSet::new();
                 for u in usage {
@@ -110,6 +121,7 @@ pub async fn build(
     cfg: &Config,
     access: &AccessConfig,
     pg: Option<&PgStore>,
+    budget: &Budget,
 ) -> anyhow::Result<Option<Arc<MailService>>> {
     let Some(mail) = &cfg.mail else {
         return Ok(None);
@@ -121,7 +133,12 @@ pub async fn build(
         b.events,
         access.mail_domains(),
         access.spaces().map(|s| s.name.clone()).collect(),
-    );
+    )
+    .with_budget(budget.clone());
+    if !cfg.limits.proxy_cidrs.is_empty() {
+        let limits = cfg.limits.clone();
+        svc = svc.with_shared_addresses(Arc::new(move |ip| !limits.per_address(ip)));
+    }
     if let Some(f) = b.login_failures {
         svc = svc.with_login_failures(f);
     }

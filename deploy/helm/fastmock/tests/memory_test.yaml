@@ -1,0 +1,100 @@
+suite: memory and connection limits
+templates:
+  - templates/configmap.yaml
+release:
+  name: fm
+  namespace: qa
+set:
+  admin.tokensSecret.name: fastmock-admin-tokens
+  storage.mode: memory
+tests:
+  - it: leaves the sizes to the server by default
+    asserts:
+      - notExists:
+          path: data.FASTMOCK_MAX_INFLIGHT_BODY_BYTES
+      - notExists:
+          path: data.FASTMOCK_JOURNAL_MAX_BYTES
+      - notExists:
+          path: data.FASTMOCK_MAX_CONNECTIONS
+      - notExists:
+          path: data.FASTMOCK_GRPC_REFLECTION
+
+  - it: passes the sizes that are set
+    set:
+      limits.maxInflightBodyBytes: 100000000
+      limits.maxConnections: 2000
+      limits.maxConnectionsPerIp: 500
+      limits.proxyCidrs:
+        - 198.51.100.0/24
+        - 2001:db8::/32
+      journal.maxBytes: 50000000
+      grpc.reflection: false
+    asserts:
+      - equal:
+          path: data.FASTMOCK_MAX_INFLIGHT_BODY_BYTES
+          value: "100000000"
+      - equal:
+          path: data.FASTMOCK_MAX_CONNECTIONS
+          value: "2000"
+      - equal:
+          path: data.FASTMOCK_MAX_CONNECTIONS_PER_IP
+          value: "500"
+      - equal:
+          path: data.FASTMOCK_PROXY_CIDRS
+          value: 198.51.100.0/24,2001:db8::/32
+      - equal:
+          path: data.FASTMOCK_JOURNAL_MAX_BYTES
+          value: "50000000"
+      - equal:
+          path: data.FASTMOCK_GRPC_REFLECTION
+          value: "false"
+
+  - it: can turn the journal size off
+    set:
+      journal.maxBytes: 0
+    asserts:
+      - equal:
+          path: data.FASTMOCK_JOURNAL_MAX_BYTES
+          value: "0"
+
+  - it: refuses sizes that do not fit the memory limit
+    set:
+      limits.maxInflightBodyBytes: 402653184
+    asserts:
+      - failedTemplate:
+          errorPattern: "limits.maxInflightBodyBytes: the server may keep .* raise the memory limit"
+
+  - it: accepts the same sizes with more memory
+    set:
+      limits.maxInflightBodyBytes: 402653184
+      resources.limits.memory: 1Gi
+    asserts:
+      - equal:
+          path: data.FASTMOCK_MAX_INFLIGHT_BODY_BYTES
+          value: "402653184"
+
+  - it: accepts any size without a memory limit
+    set:
+      limits.maxInflightBodyBytes: 402653184
+      resources.limits: null
+    asserts:
+      - equal:
+          path: data.FASTMOCK_MAX_INFLIGHT_BODY_BYTES
+          value: "402653184"
+
+  - it: counts the capture size in memory mode
+    set:
+      messaging.capture.enabled: true
+      messaging.capture.limits.maxBytes: 268435456
+    asserts:
+      - failedTemplate:
+          errorPattern: "messaging.capture.limits.maxBytes: the server may keep"
+
+  - it: passes the mail size
+    set:
+      mail.enabled: true
+      mail.limits.memoryBytes: 50000000
+    asserts:
+      - equal:
+          path: data.FASTMOCK_MAIL_MEMORY_BYTES
+          value: "50000000"

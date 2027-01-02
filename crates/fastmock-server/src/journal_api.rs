@@ -19,13 +19,13 @@ use crate::admin::{
     journal_page, not_found,
 };
 use crate::auth::Principal;
+use crate::scan_limit::ScanPermit;
 use crate::spaces;
 use crate::state::AppState;
 
 pub const SCAN_WINDOW: i64 = 10_000;
 const MAX_SEQUENCE: usize = 50;
 const MAX_NEAR_MISSES: usize = 5;
-const SCAN_QUEUE_WAIT: Duration = Duration::from_secs(5);
 const UNBOUNDED: Duration = Duration::from_secs(365 * 86_400);
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -105,28 +105,36 @@ pub fn pattern_weight(p: &RequestPattern) -> u64 {
     (matchers + size) as u64
 }
 
-/// Runs CPU-bound journal work on the blocking pool under the per-replica scan semaphore, a
+/// The turn of a caller to read and match journal entries of `spaces`
+/// (`FASTMOCK_JOURNAL_SCAN_CONCURRENCY`): take it before the entries are read.
+pub async fn scan_turn(
+    app: &AppState,
+    kind: &'static str,
+    p: &Principal,
+    spaces: &fastmock_core::SpaceFilter,
+) -> ApiResult<ScanPermit> {
+    let turn = app.scans.turn(p, spaces, "journal scans are running").await;
+    if turn.is_err() {
+        metrics::counter!("fastmock_journal_scans_total", "kind" => kind, "result" => "busy")
+            .increment(1);
+    }
+    turn
+}
+
+/// Runs CPU-bound journal work on the blocking pool under the turn of the caller ([`scan_turn`]), a
 /// deadline (`FASTMOCK_JOURNAL_SCAN_TIMEOUT`) and a work budget (`FASTMOCK_JOURNAL_SCAN_MAX_WORK`).
 /// Dropping the returned future (client disconnect) stops the work at the next charge.
-pub async fn run_bounded<T, F>(app: &AppState, kind: &'static str, work: F) -> ApiResult<T>
+pub async fn run_bounded<T, F>(
+    app: &AppState,
+    kind: &'static str,
+    permit: ScanPermit,
+    work: F,
+) -> ApiResult<T>
 where
     T: Send + 'static,
     F: FnOnce(&ScanBudget) -> Result<T, ScanAbort> + Send + 'static,
 {
     let started = std::time::Instant::now();
-    let permit = match tokio::time::timeout(SCAN_QUEUE_WAIT, app.scans.clone().acquire_owned())
-        .await
-    {
-        Ok(Ok(p)) => p,
-        _ => {
-            metrics::counter!("fastmock_journal_scans_total", "kind" => kind, "result" => "busy")
-                .increment(1);
-            return Err(ApiError(
-                StatusCode::SERVICE_UNAVAILABLE,
-                "too many journal scans are running; retry in a moment".into(),
-            ));
-        }
-    };
     let timeout = app.cfg.journal_scan_timeout;
     let budget = ScanBudget::new(timeout, app.cfg.journal_scan_max_work);
     let _cancel = CancelOnDrop(budget.cancel.clone());
@@ -154,13 +162,7 @@ where
             StatusCode::UNPROCESSABLE_ENTITY,
             "the scan exceeds the journal scan work budget (FASTMOCK_JOURNAL_SCAN_MAX_WORK); narrow it with since, source, method or fewer matchers".into(),
         ),
-        ScanAbort::Deadline | ScanAbort::Cancelled => ApiError(
-            StatusCode::SERVICE_UNAVAILABLE,
-            format!(
-                "the scan exceeded {} ms (FASTMOCK_JOURNAL_SCAN_TIMEOUT); narrow it with since, source, method or simpler matchers",
-                timeout.as_millis()
-            ),
-        ),
+        ScanAbort::Deadline | ScanAbort::Cancelled => deadline_exceeded(timeout),
     })
 }
 
@@ -231,6 +233,25 @@ pub struct ScanScope {
     pub spaces: fastmock_core::SpaceFilter,
 }
 
+/// The entries of a scan; the time of `FASTMOCK_JOURNAL_SCAN_TIMEOUT` bounds the query too.
+pub async fn read_entries(app: &AppState, f: &JournalFilter) -> ApiResult<Vec<JournalEntry>> {
+    let timeout = app.cfg.journal_scan_timeout;
+    match tokio::time::timeout(timeout, app.stores.journal.query(f)).await {
+        Ok(r) => Ok(r?),
+        Err(_) => Err(deadline_exceeded(timeout)),
+    }
+}
+
+fn deadline_exceeded(timeout: Duration) -> ApiError {
+    ApiError(
+        StatusCode::SERVICE_UNAVAILABLE,
+        format!(
+            "the scan exceeded {} ms (FASTMOCK_JOURNAL_SCAN_TIMEOUT); narrow it with since, source, method or simpler matchers",
+            timeout.as_millis()
+        ),
+    )
+}
+
 pub async fn scan(
     app: &AppState,
     pattern: &RequestPattern,
@@ -247,7 +268,7 @@ pub async fn scan(
         spaces: scope.spaces.clone(),
         ..Default::default()
     };
-    Ok(app.stores.journal.query(&f).await?)
+    read_entries(app, &f).await
 }
 
 type Split = (Vec<JournalEntry>, Vec<JournalEntry>);
@@ -274,13 +295,18 @@ fn partition_bounded(
 async fn find_matching(
     app: &AppState,
     kind: &'static str,
+    p: &Principal,
     pattern: &RequestPattern,
     scope: &ScanScope,
 ) -> ApiResult<Split> {
     let c = compile_pattern(pattern)?;
+    let turn = scan_turn(app, kind, p, &scope.spaces).await?;
     let all = scan(app, pattern, scope).await?;
     let weight = pattern_weight(pattern);
-    run_bounded(app, kind, move |b| partition_bounded(&c, weight, all, b)).await
+    run_bounded(app, kind, turn, move |b| {
+        partition_bounded(&c, weight, all, b)
+    })
+    .await
 }
 
 #[utoipa::path(
@@ -391,7 +417,7 @@ pub async fn find(
         since: q.since,
         spaces: spaces::select(&app, &p, Permission::JournalRead, q.space.as_deref())?,
     };
-    let (hit, _) = find_matching(&app, "find", &pattern, &scope).await?;
+    let (hit, _) = find_matching(&app, "find", &p, &pattern, &scope).await?;
     let total = hit.len();
     let limit = q.limit.unwrap_or(100).clamp(1, SCAN_WINDOW) as usize;
     let mut requests: Vec<JournalEntry> = hit.into_iter().take(limit).collect();
@@ -431,7 +457,7 @@ pub async fn remove(
         since: q.since,
         spaces: spaces::select(&app, &p, Permission::JournalDelete, q.space.as_deref())?,
     };
-    let (hit, _) = find_matching(&app, "remove", &pattern, &scope).await?;
+    let (hit, _) = find_matching(&app, "remove", &p, &pattern, &scope).await?;
     let ids: Vec<i64> = hit.iter().map(|e| e.id).collect();
     let deleted = if ids.is_empty() {
         0
@@ -596,9 +622,10 @@ pub async fn verify(
         spaces: spaces::select(&app, &p, Permission::JournalRead, q.space.as_deref())?,
     };
     let c = compile_pattern(&b.request)?;
+    let turn = scan_turn(&app, "verify", &p, &scope.spaces).await?;
     let all = scan(&app, &b.request, &scope).await?;
     let weight = pattern_weight(&b.request);
-    let (count, near) = run_bounded(&app, "verify", move |budget| {
+    let (count, near) = run_bounded(&app, "verify", turn, move |budget| {
         let (hit, miss) = partition_bounded(&c, weight, all, budget)?;
         let count = hit.len() as u64;
         if (lo..=hi).contains(&count) {
@@ -736,11 +763,12 @@ pub async fn verify_sequence(
         spaces: sel,
         ..Default::default()
     };
-    let mut entries = app.stores.journal.query(&f).await?;
+    let turn = scan_turn(&app, "sequence", &p, &f.spaces).await?;
+    let mut entries = read_entries(&app, &f).await?;
     entries.sort_by_key(|e| e.id);
     let weights: Vec<u64> = b.requests.iter().map(pattern_weight).collect();
     let patterns = compiled.len();
-    let ids = run_bounded(&app, "sequence", move |budget| {
+    let ids = run_bounded(&app, "sequence", turn, move |budget| {
         match_sequence_bounded(&compiled, &weights, &entries, budget)
     })
     .await?;

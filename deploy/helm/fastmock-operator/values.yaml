@@ -1,5 +1,5 @@
 image:
-  repository: fastmock-operator
+  repository: docker.io/franshub/fastmock-operator
   tag: ""
   pullPolicy: IfNotPresent
 
@@ -7,7 +7,7 @@ imagePullSecrets: []
 
 server:
   image:
-    repository: fastmock
+    repository: docker.io/franshub/fastmock
     tag: ""
   allowedImagePrefixes: []
 

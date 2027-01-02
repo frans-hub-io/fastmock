@@ -288,6 +288,31 @@ async fn space_egress_lists_apply_to_proxies_callbacks_and_contract_tests() {
 }
 
 #[tokio::test]
+async fn a_templated_host_is_found_in_every_form_of_a_url() {
+    let (port, seen) = receiver().await;
+    let h = H::start("", |_| {}).await;
+    let forms = [
+        "http:///{{request.query.h}}/a",
+        "http:////{{request.query.h}}/b",
+        "http://\\{{request.query.h}}/c",
+        "http:/{{request.query.h}}/d",
+    ];
+    for (i, url) in forms.iter().enumerate() {
+        let (st, v) = h
+            .stub(ADMIN, "", json!({"request": {"urlPath": format!("/{i}")}, "response": {"status": 200}, "callbacks": [{"url": url, "maxAttempts": 1}]}))
+            .await;
+        assert_eq!(st, 201, "{v}");
+        h.get(&format!("/{i}?h=127.0.0.1:{port}")).await;
+    }
+    let list = h.callbacks_until(|l| finished(l, forms.len())).await;
+    for c in &list {
+        assert_eq!(c["status"], "failed", "{c}");
+        assert_eq!(c["templatedHost"], true, "{c}");
+    }
+    assert!(seen_paths(&seen).is_empty());
+}
+
+#[tokio::test]
 async fn templated_callback_hosts_reach_private_addresses_only_when_listed() {
     let (port, seen) = receiver().await;
     let h = H::start("", |_| {}).await;

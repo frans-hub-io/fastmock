@@ -708,6 +708,7 @@ impl AccessConfig {
                 bindings: vec![],
             }
         } else {
+            fastmock_core::yaml::from_str_bounded(text, Default::default())?;
             serde_yaml_ng::from_str(text).map_err(|e| anyhow::anyhow!("{e}"))?
         };
         let mut cfg = AccessConfig::default();
@@ -1186,9 +1187,11 @@ pub fn route_rule(method: &Method, full_path: &str) -> Option<(Permission, Scope
         ("PUT" | "POST" | "DELETE", ["async-mocks", _, ..]) => global(StubsWrite),
         ("GET", ["tokens"]) => natural(TokensRead),
         ("POST", ["tokens"]) => natural(TokensWrite),
+        ("DELETE", ["tokens"]) => natural(TokensWrite),
         ("GET", ["tokens", "options"]) => natural(TokensWrite),
         ("GET", ["tokens", "self"]) | ("DELETE", ["tokens", _]) => global(InfoRead),
         ("GET", ["tokens", _]) => natural(TokensRead),
+        ("DELETE", ["users", _, "identity"]) => global(TokensWrite),
         ("GET", ["access"]) => global(AccessRead),
         ("GET", ["mail", "messages"]) => natural(MailRead),
         ("POST", ["mail", "messages"]) => natural(MailWrite),

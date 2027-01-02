@@ -90,6 +90,11 @@ shows host, port, database, SSL mode, Valkey address and ACL user only.
 | `FASTMOCK_ACCESS_FILE` | path | none | YAML file with custom roles, spaces and bindings, read once at start-up; an invalid file stops the server with a message naming the entry. See [Access control](access-control.md). |
 | `FASTMOCK_TOKENS_MAX_DAYS` | integer | `365` | Longest lifetime of a [managed token](access-control.md#managed-tokens) in days, 1 to 3650. `expiresInDays` above it is rejected; tokens without `expiresInDays` get 90 days (or this value when it is lower). |
 | `FASTMOCK_AUTH_DISABLED` | boolean | `false` | Turns admin authentication off: every caller becomes `anonymous` with the `admin` role and the same-origin exception for browsers is disabled. For a developer laptop only; the server logs a warning at start-up. [Managed tokens](access-control.md#managed-tokens) cannot be created or revoked in this mode. The operator refuses this variable in `MockServer.spec.env`. |
+| `FASTMOCK_TOKENS_MAX_ACTIVE` | integer | `5000` | Active managed tokens in total, 1 to 10000; `POST /tokens` answers `409` above it, and also above the next two limits. |
+| `FASTMOCK_TOKENS_MAX_PER_CREATOR` | integer | `1000` | Active managed tokens of one creator, 1 to 10000. Tokens created by a managed token count for the creator of the first token in the chain. |
+| `FASTMOCK_TOKENS_MAX_PER_SPACE` | integer | `1000` | Active managed tokens that name one space, 1 to 10000. |
+| `FASTMOCK_TOKENS_MAX_PER_HOUR` | integer | `500` | Managed tokens one creator may create within an hour, 1 to 10000; `POST /tokens` answers `429` above it. |
+| `FASTMOCK_ADMIN_TRUSTED_PROXIES` | list | none | Addresses and ranges of the proxies in front of the admin port whose `X-Forwarded-For` names the client, for example `198.51.100.0/24`. Used to share the sign-in turns between clients; without it, clients behind one proxy count as one client with a larger share. |
 | `FASTMOCK_ADMIN_ALLOWED_ORIGINS` | list | none | Browser origins (exact `scheme://host[:port]`) allowed to call the admin port, for example `https://fastmock-admin.example.com`. Requests without an `Origin` header (curl, test clients) are not affected. A request whose `Origin` equals `http(s)://` plus its own `Host` header is also accepted while authentication is enabled. Anything else gets `403 {"error":"forbidden","details":["origin not allowed"]}` with an access file or OIDC, `403 {"error":"origin not allowed","details":[]}` with static tokens only. |
 
 | Variable | Type | Default | Effect |
@@ -118,6 +123,8 @@ start-up error, and so is combining it with `FASTMOCK_AUTH_DISABLED=true`. See
 | `FASTMOCK_OIDC_REDIRECT_URL` | URL | none | Public admin URL plus `/__admin/auth/callback`, no query (required). https except on localhost. |
 | `FASTMOCK_OIDC_SCOPES` | list | `openid profile email` | Space- or comma-separated scopes; must include `openid`. |
 | `FASTMOCK_OIDC_USERNAME_CLAIM` | string | `preferred_username` | Claim with the user name for `user:` bindings; a dotted path reaches into objects. API JWTs without it use `sub`. `sub` (or `oid` with Entra ID) is recommended ([choosing the username claim](access-control.md#choosing-the-username-claim)); with `email`, sign-in requires `email_verified: true`. |
+| `FASTMOCK_OIDC_BIND_IDENTITY` | boolean | `true` | A user name belongs to the `sub` that used it first; another `sub` with the same name is refused until the name is [released](access-control.md#user-names-belong-to-one-account). `false` compares names only, for providers whose `sub` is not stable. |
+| `FASTMOCK_OIDC_PAIRWISE_SUBJECTS` | boolean | `false` | The provider gives every client its own `sub` for a user: remember one `sub` for the sign-in and one for the bearer JWTs of each name. |
 | `FASTMOCK_OIDC_GROUPS_CLAIM` | string | `groups` | Claim with the groups for `group:` bindings (array of strings or one string); a dotted path such as `realm_access.roles` reaches into objects. Falls back to userinfo at sign-in when the ID token lacks it. |
 | `FASTMOCK_OIDC_API_AUDIENCE` | string | none | Accept JWTs of the provider with this `aud` as bearer tokens on the admin API; unset, bearer JWTs are off. Set but empty (unlike other strings, see [Value formats](#value-formats)) or equal to the client id, it stops the start; tokens with a `nonce` claim (ID tokens) and tokens larger than 64 KiB are rejected. |
 | `FASTMOCK_OIDC_CA_FILE` | path | none | PEM bundle of extra trusted roots for the provider connections (discovery, JWKS, token, userinfo). |
@@ -145,16 +152,34 @@ ingress (see [Helm: TLS](helm.md#tls-and-mtls)).
 | Variable | Type | Default | Effect |
 |---|---|---|---|
 | `FASTMOCK_MAX_BODY_BYTES` | bytes | `10485760` (10 MiB) | Largest request body on the data port. Larger requests get `413 {"error":"request body too large"}` (checked against `Content-Length` before reading, and while reading chunked bodies). |
-| `FASTMOCK_MAX_INFLIGHT_BODY_BYTES` | bytes | `268435456` (256 MiB) | Memory budget for request bodies being processed at the same time. Each request reserves three times its `Content-Length` (or three times `FASTMOCK_MAX_BODY_BYTES` when the length is unknown). A request that cannot get its share within 10 seconds gets `503 {"error":"server busy: too many large requests in flight"}` with `Retry-After: 1`. Must be at least `FASTMOCK_MAX_BODY_BYTES`. |
+| `FASTMOCK_MAX_INFLIGHT_BODY_BYTES` | bytes | a quarter of the [memory limit](#memory-and-connections) | Memory budget for the data of open requests, gRPC calls, WebSocket sessions and mail sessions together. A request is counted with three times its body as it arrives. One client address gets at most half of the budget, HTTP and mail at most three quarters each. A request that finds no room within 10 seconds gets `503 {"error":"server busy: too many large requests in flight"}` with `Retry-After: 1`, a gRPC call `RESOURCE_EXHAUSTED`, a WebSocket close code `1013`, an SMTP message `452`. Must be at least `FASTMOCK_MAX_BODY_BYTES`. |
 | `FASTMOCK_MAX_DELAY` | duration | `15m` | Upper bound for response `delay`, chaos delays and SSE event delays. Callback delays have their own limit of 7 days. |
 | `FASTMOCK_HEADER_READ_TIMEOUT` | duration | `30s` | Time an HTTP/1.1 client has to send the complete request headers on either port. |
+| `FASTMOCK_MAX_HEADER_BYTES` | bytes | `65536` | Largest request line and headers of an HTTP/1.1 request on either port, 8 KiB to 1 MiB; larger ones get `431`. |
 | `FASTMOCK_HTTP2_MAX_CONCURRENT_STREAMS` | integer | `200` | Concurrent HTTP/2 streams (requests, gRPC calls) per client connection on the data port, 1 to 10,000. |
 | `FASTMOCK_SHUTDOWN_DELAY` | duration | `5s` | After SIGTERM or Ctrl-C: `/readyz` starts returning 503 at once, the listeners stay open for this long so load balancers can stop sending traffic, then open connections get up to 20 seconds to finish. |
 | `FASTMOCK_RECORDING_MAX_STUBS` | integer | `1000` | Number of stubs one recording session may create; further new exchanges are proxied but not stored (`fastmock_recording_skipped_total{reason="limit"}`). |
-| `FASTMOCK_JOURNAL_SCAN_TIMEOUT` | duration | `10s` | Deadline of one journal scan (`POST /__admin/requests/find`, `/requests/remove`, `/verify`, `/verify/sequence`, `/requests/count`, `/requests/near-misses`). A scan that runs longer is stopped and answers `503`. Scans run on the blocking thread pool, never on the request-handling threads, and stop as soon as the client disconnects. |
+| `FASTMOCK_JOURNAL_SCAN_TIMEOUT` | duration | `10s` | Deadline of one journal scan (`POST /__admin/requests/find`, `/requests/remove`, `/verify`, `/verify/sequence`, `/requests/count`, `/requests/near-misses`, `/recordings/snapshot`). A scan that runs longer is stopped and answers `503`. Scans run on the blocking thread pool, never on the request-handling threads, and stop as soon as the client disconnects. |
 | `FASTMOCK_JOURNAL_SCAN_MAX_WORK` | integer | `4294967296` | Work budget of one scan: the sum, over scanned journal entries, of the entry size in bytes (body, path, query and headers plus 64) times the weight of the pattern (number of matchers plus 1 per KiB of pattern JSON). A scan that would exceed it stops and answers `422`. |
-| `FASTMOCK_JOURNAL_SCAN_CONCURRENCY` | integer | `2` | Scans that run at the same time per replica (minimum 1). A scan that does not get a slot within 5 seconds answers `503`. |
+| `FASTMOCK_JOURNAL_SCAN_CONCURRENCY` | integer | `2` | Scans that run at the same time per replica (minimum 1). One caller, and one space, holds at most half of them (at least one), so that it does not hold up the others. A scan that does not get a slot within 5 seconds answers `503`. |
 | `FASTMOCK_UNMATCHED_DETAILS` | boolean | `false` | Adds `nearMisses` (the three closest stubs and why they did not match) to the 404 body of unmatched data-plane requests. Off by default because it reveals stub definitions to callers of the data port; the same information is always available to viewers through `POST /__admin/requests/near-misses`. |
+
+### Memory and connections
+
+FastMock divides the memory limit of its container (the cgroup limit; 1 GiB when there is none) among the things
+clients and stored data can fill, so that they fit together with the process itself. Every part can be set on its
+own; keep the sum below about three quarters of the limit.
+
+| Variable | Type | Default | Effect |
+|---|---|---|---|
+| `FASTMOCK_MEMORY_LIMIT_BYTES` | bytes | the limit of the container, else 1 GiB | What the defaults below and `FASTMOCK_MAX_INFLIGHT_BODY_BYTES` are derived from. Set it when FastMock shares a machine with other programs. |
+| `FASTMOCK_MAX_CONNECTIONS` | integer | one per 64 KiB of the limit, 1,024 to 65,536 (8,192 with 512 MiB) | Open connections of the data port. Further ones get `503` and are closed (`fastmock_connections_refused_total`). |
+| `FASTMOCK_MAX_CONNECTIONS_PER_IP` | integer | half of `FASTMOCK_MAX_CONNECTIONS` | Open connections of one client address (IPv6: one /64) on the data port. |
+| `FASTMOCK_ADMIN_MAX_CONNECTIONS`, `FASTMOCK_ADMIN_MAX_CONNECTIONS_PER_IP` | integer | `1024`, a quarter of it | The same for the admin port. |
+| `FASTMOCK_PROXY_CIDRS` | list | unset | Addresses of load balancers and proxies in front of FastMock. They connect for many clients, so the limits and memory shares per client address (data, admin and mail ports) do not apply to them. |
+| `FASTMOCK_JOURNAL_MAX_BYTES` | bytes | see [Request journal](#request-journal) | Size of the journal. |
+| `FASTMOCK_JOURNAL_QUEUE_BYTES` | bytes | 1/32 of the limit | Memory of journal entries waiting to be written; more are dropped like with a full `FASTMOCK_JOURNAL_QUEUE`. |
+| `FASTMOCK_MAIL_MEMORY_BYTES` | bytes | 5/32 of the limit | Messages of all spaces together in memory mode; the oldest message of the space that holds the most goes first. |
 
 ## gRPC
 
@@ -177,17 +202,20 @@ ingress (see [Helm: TLS](helm.md#tls-and-mtls)).
 |---|---|---|---|
 | `FASTMOCK_JOURNAL_ENABLED` | boolean | `true` | Record data-plane requests and responses. |
 | `FASTMOCK_JOURNAL_RETENTION` | duration | `24h` | Entries older than this are deleted (checked once a minute). In memory mode the journal also keeps at most the latest 100,000 entries. |
-| `FASTMOCK_JOURNAL_MAX_BODY_BYTES` | bytes | `65536` | Request and response bodies are stored up to this size and marked `…[truncated N bytes]` beyond it. Also limits the bodies shown by `GET /__admin/callbacks`. |
+| `FASTMOCK_JOURNAL_MAX_BYTES` | bytes | memory mode: an eighth of the [memory limit](#memory-and-connections) for all spaces together; PostgreSQL: `4294967296` (4 GiB) per space | Size of the journal; the oldest entries go first. In memory mode they are taken from the space that holds the most, so a busy space does not push out the entries of the others. With PostgreSQL every space (and the global area) has this size for itself; it is enforced about once a minute, and `0` turns it off. |
+| `FASTMOCK_JOURNAL_MAX_BODY_BYTES` | bytes | `65536` | Request and response bodies are stored up to this size and marked `…[truncated N bytes]` beyond it. Headers are stored up to 16 KiB together. Also limits the bodies shown by `GET /__admin/callbacks`. |
 | `FASTMOCK_JOURNAL_QUEUE` | integer | `2048` | Entries waiting to be written. The journal is written in the background after the response; when the queue is full, entries are dropped and counted in `fastmock_journal_dropped_total`. |
 | `FASTMOCK_REDACT_HEADERS` | list | see below | Header names (case-insensitive) whose values are masked as `***` (an `Authorization`-style scheme such as `Bearer` is kept). Replaces the default list. |
-| `FASTMOCK_REDACT_JSON_KEYS` | list | see below | Field names masked in JSON, form, XML and multipart bodies and in query strings. Matching ignores case, `-` and `_`. Replaces the default list. |
+| `FASTMOCK_REDACT_JSON_KEYS` | list | see below | Field names masked in JSON, form, XML and multipart bodies, in query strings and in URLs. Each part of a nested name counts (`user[password]`, `user.password`). Matching ignores case, `-` and `_`. Replaces the default list. |
 
 Default `FASTMOCK_REDACT_HEADERS`: `authorization`, `proxy-authorization`, `cookie`, `set-cookie`, `x-api-key`,
 `apikey`, `api-key`, `x-auth-token`, `x-callback-token`, `x-goog-signature`, `x-signature`, `x-hub-signature`,
 `x-hub-signature-256`, `sha2-signature`, `ocp-apim-subscription-key`, `x-amz-security-token`,
-`x-fastmock-signature`. In addition, any header whose name contains one of the words `sig`, `signature`, `hmac`,
-`token`, `secret`, `password`, `apikey`, `key`, `credential(s)` (split on `-` and `_`), or ends with `signature` or
-`token`, is always masked.
+`x-fastmock-signature`. In addition, these headers are always masked, in any spelling: names that contain `token`
+(except `RateLimit-*` and `X-RateLimit-*`), `secret`, `password`, `passwd`, `passphrase`, `signature`, `hmac`,
+`credential`, `authorization`, `apikey`, `accesskey`, `privatekey`, `secretkey` or `authkey`, names with the word
+`key`, `keys`, `sig` or `pwd` (split on `-`, `_` and `.`), and `X-` followed by a name of
+`FASTMOCK_REDACT_JSON_KEYS`.
 
 Default `FASTMOCK_REDACT_JSON_KEYS`: `password`, `passwd`, `secret`, `token`, `access_token`, `refresh_token`,
 `id_token`, `client_secret`, `otp`, `apikey`, `api_key`, `authorization`, `auth`, `pin`, `cvv`, `sig`,
@@ -206,17 +234,18 @@ always see the original request. See [Security: redaction](security.md#redaction
 | `FASTMOCK_CALLBACK_TIMEOUT` | duration | `10s` | Timeout of one delivery attempt (connect timeout is the smaller of this and 5 s). A claimed callback is leased for twice this value plus 5 s; if a replica stops during delivery, another replica retries after the lease expires. Proxy stubs and recording use the same client with a 30-second request timeout. |
 | `FASTMOCK_CALLBACK_RETENTION` | duration | `24h` | Delivered and failed callbacks older than this are deleted. Pending callbacks are kept. |
 | `FASTMOCK_CALLBACK_ALLOWED_HOSTS` | list | none (any host) | Host allow-list for callbacks, proxy stubs, recording, contract tests and mail provider webhooks: exact names (`hooks.example.com`) or suffixes (`*.svc.cluster.local`, which matches `a.svc.cluster.local` but not `svc.cluster.local`). A callback whose host comes from a template may reach private, loopback and link-local addresses only when its host is in this list ([Callbacks](../guide/callbacks.md#callback-urls-from-the-request)). Spaces can narrow egress further with an [egress list](access-control.md#egress-lists). |
-| `FASTMOCK_CALLBACK_DENIED_CIDRS` | list | see below | Address ranges that callbacks, proxy stubs and recording never connect to. Checked on literal IPs in the URL and on every address the host name resolves to. Replaces the default list. |
+| `FASTMOCK_CALLBACK_DENIED_CIDRS` | list | none | Address ranges that callbacks, proxy stubs, recording and contract tests never connect to, in addition to the built-in ranges below. Checked on literal IPs in the URL and on every address the host name resolves to. |
+| `FASTMOCK_CALLBACK_OPEN_BUILTIN_CIDRS` | list | none | Addresses or ranges that the built-in ranges do not close, for example `127.0.0.0/8,::1/128` on a developer machine. Ranges in `FASTMOCK_CALLBACK_DENIED_CIDRS` stay closed. |
 | `FASTMOCK_OUTBOUND_CA_FILE` | path | unset | PEM bundle of extra CA certificates trusted for outgoing HTTPS (callbacks, proxy stubs, recording, contract tests, gRPC upstreams), in addition to the built-in public roots. Startup fails if the file is missing or holds no certificate. |
 | `FASTMOCK_STUB_SECRETS` | list | none | Names of secrets that stubs may reference in `callbacks[].hmac.secretRef`. Any other name fails the callback with `secret ... is not configured`. The access file can bind them to spaces with `stubSecrets` ([Spaces](access-control.md#spaces)). Plugins have their own secrets and are not limited by this list. These secrets can never be sent by contract tests. |
 | `FASTMOCK_CONTRACT_SECRETS` | list | none | Secrets that contract tests may send in `secretHeaders`, each bound to the targets that may receive it: `name=target1\|target2`, for example `petstore-token=https://petstore.example.com\|*.petstore.example.com:8443`. A target is a host (an exact name or IP address, or `*.suffix` for subdomains), optionally with `:port` and a scheme (`https://host` means port 443); a target without them matches any scheme or port. A name may not also appear in `FASTMOCK_STUB_SECRETS`; a malformed entry is a start-up error. Starting a run with `secretHeaders` needs the global permission `contracts:secrets` (the `admin` role bound globally). See [Contract testing: secrets](../guide/contract-testing.md#secrets-and-redaction). |
 
-Default `FASTMOCK_CALLBACK_DENIED_CIDRS`: `127.0.0.0/8`, `::1/128`, `::/128`, `::ffff:127.0.0.0/104`,
+Built-in ranges, always closed unless `FASTMOCK_CALLBACK_OPEN_BUILTIN_CIDRS` opens them: `127.0.0.0/8`, `::1/128`, `::/128`, `::ffff:127.0.0.0/104`,
 `::ffff:169.254.0.0/112`, `::ffff:0.0.0.0/104`, `169.254.0.0/16`, `fe80::/10`, `fd00:ec2::254/128`,
 `fd20:ce::254/128`, `100.100.100.200/32`, `168.63.129.16/32`, `192.0.0.192/32`, `0.0.0.0/8`, `224.0.0.0/4`,
-`ff00::/8` (loopback, link-local and other cloud metadata and host endpoints, unspecified and multicast).
-Unspecified and multicast addresses are refused even if you replace the list, and IPv4 addresses embedded in IPv6
-(IPv4-mapped, IPv4-translated `::ffff:0:0/96`, NAT64 `64:ff9b::/96`, 6to4 `2002::/16`, IPv4-compatible) are
+`ff00::/8`, `::/96`, `::ffff:0:0:0/96`, `fec0::/10` (loopback, link-local and other cloud metadata and host endpoints, unspecified and multicast).
+Unspecified and multicast addresses cannot be opened, and IPv4 addresses embedded in IPv6
+(IPv4-mapped, IPv4-translated, NAT64 `64:ff9b::/96`, 6to4 `2002::/16`, IPv4-compatible) are
 checked as IPv4. Private ranges such as `10.0.0.0/8` are allowed by default because callbacks usually go to
 services in the same cluster; use `FASTMOCK_CALLBACK_ALLOWED_HOSTS` to narrow them.
 
@@ -307,7 +336,7 @@ See [Message capture](../guide/message-capture.md).
 | `FASTMOCK_CAPTURE_MAX_SOURCES` | integer | `50` | Sources in total, 1..1000. |
 | `FASTMOCK_CAPTURE_MAX_MESSAGES` | integer | `1000` | Messages kept per source, 1..100000. |
 | `FASTMOCK_CAPTURE_MAX_MESSAGE_BYTES` | integer | `1048576` | Body bytes kept per message, at most 16 MiB; longer bodies are cut. |
-| `FASTMOCK_CAPTURE_MAX_BYTES` | integer | `268435456` | Bytes of all stored messages, 1 MiB to 1 TiB; the oldest are removed beyond it. |
+| `FASTMOCK_CAPTURE_MAX_BYTES` | integer | `268435456`; in memory mode 3/32 of the [memory limit](#memory-and-connections) | Bytes of all stored messages, 1 MiB to 1 TiB; the oldest are removed beyond it. |
 | `FASTMOCK_CAPTURE_MAX_SPACE_BYTES` | integer | a quarter of `FASTMOCK_CAPTURE_MAX_BYTES` | Bytes of the stored messages of one space (and of the global area), at least 64 KiB and at most `FASTMOCK_CAPTURE_MAX_BYTES`; the oldest of that space are removed beyond it. |
 | `FASTMOCK_CAPTURE_MAX_AGE` | duration | `24h` | Retention by age. |
 | `FASTMOCK_CAPTURE_KAFKA_TOPICS` | list | none | Topics capture sources may read: names, `prefix*` or `*`. Without it, only sources from the configuration read Kafka; sources created through the API are refused. Internal topics (`__*`) are always refused. |
@@ -344,9 +373,9 @@ variable is ignored. See [Mail](../guide/mail.md).
 | `FASTMOCK_MAIL_MAX_CONNECTIONS` | integer | `256` | Open connections over all mail listeners per replica. |
 | `FASTMOCK_MAIL_MAX_CONNECTIONS_PER_IP` | integer | `32` | Open mail connections per client address; at most `FASTMOCK_MAIL_MAX_CONNECTIONS`. |
 | `FASTMOCK_MAIL_MAX_AUTH_FAILURES` | integer | `3` | Failed logins per connection before it is closed. |
-| `FASTMOCK_MAIL_LOGIN_FAILURE_LIMIT` | integer | `5` | Failed SMTP AUTH, IMAP and POP3 logins per client address and per user name within 5 minutes; after that, logins from that address or for that user are refused without checking the password for 30 seconds, doubling with each further failure up to 15 minutes. Counted across connections, and across replicas through Valkey with `FASTMOCK_STORAGE=postgres`. `0` turns this off. |
+| `FASTMOCK_MAIL_LOGIN_FAILURE_LIMIT` | integer | `5` | Failed SMTP AUTH, IMAP and POP3 logins of one client address for one user within 5 minutes; after that, passwords for that user from that address are refused without a check for 30 seconds, doubling with each further failure up to 15 minutes. Ten times as many failures for a user from any address, or from one address for any user, block that user or address for everyone who has not logged in from the same address with the same name in the last 7 days. Managed tokens are never blocked. Counted across connections, and across replicas through Valkey with `FASTMOCK_STORAGE=postgres`. `0` turns this off. |
 | `FASTMOCK_MAIL_MAX_MESSAGES` | integer | `1000` | Messages kept per space (and in the global area); the oldest are removed first. |
-| `FASTMOCK_MAIL_MAX_BYTES` | bytes | `268435456` (256 MiB) | Raw message bytes kept per space (and in the global area); the oldest messages are removed first, the newest one always stays. At least `FASTMOCK_MAIL_MAX_MESSAGE_BYTES`. |
+| `FASTMOCK_MAIL_MAX_BYTES` | bytes | `268435456` (256 MiB) | Raw message bytes kept per space (and in the global area); the oldest messages are removed first, the newest one always stays. In memory mode `FASTMOCK_MAIL_MEMORY_BYTES` also applies. At least `FASTMOCK_MAIL_MAX_MESSAGE_BYTES`. |
 | `FASTMOCK_MAIL_MAX_MAILBOXES` | integer | `10000` | IMAP/POP3 mailboxes per space (and in the global area). Messages to further addresses are still stored and shown in the admin API, but get no mailbox; the first refusal per space is logged. Mailboxes without messages and without a password are removed by the retention sweep. |
 | `FASTMOCK_MAIL_MAX_AGE` | duration | `7d` | Messages older than this are removed (checked once a minute). |
 
@@ -380,6 +409,7 @@ Each plugin is mounted on the data port under `/<name>` and may add admin routes
 | Variable | Type | Default | Effect |
 |---|---|---|---|
 | `FASTMOCK_LOG_FORMAT` | `json` \| `text` | `json` | Log format on stdout. |
+| `FASTMOCK_METRICS_NAMES` | boolean | `false` | `GET /metrics` carries the names of stubs, spaces, chaos rules and gRPC methods as labels ([Observability](observability.md#metrics)). |
 | `RUST_LOG` | filter | `info,sqlx=warn,hyper=warn,h2=warn,reqwest=warn,opentelemetry=warn` | Log levels per module, for example `info,fastmock_server::outbox=debug`. Audit records use the target `audit`. |
 | `OTEL_EXPORTER_OTLP_ENDPOINT` | URL | none | Enables OpenTelemetry export of traces and logs over OTLP/HTTP (protobuf), for example `http://otel-collector:4318`. Without an endpoint nothing is exported. |
 | `OTEL_EXPORTER_OTLP_TRACES_ENDPOINT`, `OTEL_EXPORTER_OTLP_LOGS_ENDPOINT` | URL | none | Per-signal endpoints; setting either also enables export. |

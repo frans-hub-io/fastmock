@@ -264,7 +264,7 @@ Imports into a space are not recorded in the [service catalog](service-catalog.m
 
 Postman collections and HAR files often contain real credentials. Before the stubs are stored or returned:
 
-- query parameter matchers whose name is a sensitive key (`FASTMOCK_REDACT_JSON_KEYS`, e.g. `api_key`, `token`)
+- query and form parameter matchers whose name is a sensitive key (`FASTMOCK_REDACT_JSON_KEYS`, e.g. `api_key`, `token`)
   become `matches: ".*"`;
 - sensitive JSON fields are removed from `equalToJson` matchers, which then use `ignoreExtraElements: true`;
 - text body matchers containing a secret (JSON, XML, multipart or form fields with sensitive names) are dropped;

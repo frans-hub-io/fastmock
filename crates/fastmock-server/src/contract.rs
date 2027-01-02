@@ -632,11 +632,9 @@ async fn run_http_case(app: &AppState, input: &RunInput, case: &HttpCase) -> Ope
     for (k, _) in &input.secret_headers {
         recorded.insert(k.to_ascii_lowercase(), "***".into());
     }
-    let mut shown = url.clone();
-    shown.set_query(url.query().map(|q| app.redactor.query(q)).as_deref());
     result.request = Some(RequestRecord {
         method: case.method.clone(),
-        url: shown.to_string(),
+        url: app.redactor.url(url.as_str()),
         headers: recorded,
         body: case
             .body
@@ -655,7 +653,7 @@ async fn run_http_case(app: &AppState, input: &RunInput, case: &HttpCase) -> Ope
         otel.name = %format!("{} contract test", case.method),
         otel.kind = "client",
         http.request.method = %case.method,
-        url.full = %url,
+        url.full = %app.redactor.url(url.as_str()),
         fastmock.operation = %case.operation,
         http.response.status_code = tracing::field::Empty,
     );
@@ -1144,7 +1142,7 @@ async fn pinned_client(
     let check_host = domain.as_deref().unwrap_or(literal);
     let allowed = policy.filter_addrs(check_host, addrs).map_err(|e| {
         bad(if e.starts_with("all addresses of") {
-            "targetUrl: all addresses of the host are denied by FASTMOCK_CALLBACK_DENIED_CIDRS"
+            "targetUrl: all addresses of the host are denied by FASTMOCK_CALLBACK_DENIED_CIDRS or the built-in ranges"
                 .to_string()
         } else {
             format!("targetUrl: {e}")
@@ -1422,11 +1420,7 @@ pub async fn start(
         status: RunStatus::Running,
         service: Some(service),
         spec_ref: req.spec_ref.clone(),
-        target_url: target.as_ref().map(|u| {
-            let mut shown = u.clone();
-            shown.set_query(u.query().map(|q| app.redactor.query(q)).as_deref());
-            shown.to_string()
-        }),
+        target_url: target.as_ref().map(|u| app.redactor.url(u.as_str())),
         started_at: Utc::now(),
         finished_at: None,
         duration_ms: None,

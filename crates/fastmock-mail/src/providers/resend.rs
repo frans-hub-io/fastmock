@@ -499,6 +499,7 @@ mod tests {
             body: &bytes,
             form: &[],
             max_bytes: 1 << 20,
+            room: None,
         })
     }
 

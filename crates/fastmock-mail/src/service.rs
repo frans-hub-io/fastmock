@@ -2,10 +2,12 @@
 //! to spaces, label, store with mailbox deliveries and publish `message.received`.
 
 use std::collections::BTreeSet;
+use std::net::IpAddr;
 use std::sync::Arc;
 
 use bytes::Bytes;
 use chrono::{DateTime, Utc};
+use fastmock_core::budget::{Budget, BudgetLimits, Client, Lane};
 use fastmock_core::mail::{
     Envelope, LoginFailures, MailEntry, MailEvent, MailEvents, MailMessage, MailRef, MailSource,
     MailStore, MailboxDelivery, ProviderExtras, TranscriptLine, micros,
@@ -13,7 +15,7 @@ use fastmock_core::mail::{
 use uuid::Uuid;
 
 use crate::address::mailbox_of;
-use crate::auth_guard::AuthGuard;
+use crate::auth_guard::{AuthGuard, SharedAddress};
 use crate::config::MailConfig;
 use crate::labels::{LABELS_HEADER, auto_labels};
 use crate::parse::ParsedMail;
@@ -70,6 +72,9 @@ pub enum AcceptError {
     Store(anyhow::Error),
 }
 
+/// Copies of a message while it is read, parsed and stored or sent.
+pub const MESSAGE_COPIES: usize = 3;
+
 /// Mail storage, events and settings of a running server.
 pub struct MailService {
     pub config: Arc<MailConfig>,
@@ -80,7 +85,12 @@ pub struct MailService {
     pub spaces: BTreeSet<String>,
     /// Failed-login counters of SMTP AUTH, IMAP and POP3.
     pub auth: AuthGuard,
+    /// Memory for the messages of open sessions.
+    pub budget: Budget,
 }
+
+/// Default of [`MailService::budget`], at least four messages of `FASTMOCK_MAIL_MAX_MESSAGE_BYTES`.
+const DEFAULT_BUDGET: usize = 128 * 1024 * 1024;
 
 impl MailService {
     pub fn new(
@@ -91,6 +101,11 @@ impl MailService {
         spaces: BTreeSet<String>,
     ) -> Self {
         let auth = AuthGuard::memory(config.login_throttle());
+        let largest = config.max_message_bytes.saturating_mul(MESSAGE_COPIES);
+        let limits = BudgetLimits::new(
+            DEFAULT_BUDGET.max(config.max_message_bytes.saturating_mul(4)),
+            largest,
+        );
         Self {
             config,
             store,
@@ -98,6 +113,29 @@ impl MailService {
             domains,
             spaces,
             auth,
+            budget: Budget::new(limits.single_lane()),
+        }
+    }
+
+    /// Counts the data of the sessions in `budget`.
+    pub fn with_budget(mut self, budget: Budget) -> Self {
+        self.budget = budget;
+        self
+    }
+
+    /// Names the addresses (proxies, load balancers) that many clients share: limits per address do
+    /// not apply to them.
+    pub fn with_shared_addresses(mut self, shared: SharedAddress) -> Self {
+        self.auth = self.auth.with_shared_addresses(shared);
+        self
+    }
+
+    /// The budget share of a client.
+    pub fn client(&self, ip: IpAddr) -> Client {
+        if self.auth.is_shared(ip) {
+            self.budget.unnamed(Lane::Mail).clone()
+        } else {
+            self.budget.client(Lane::Mail, ip)
         }
     }
 

@@ -1,0 +1,6 @@
+The FastMock operator {{ .Chart.AppVersion }} runs in {{ .Release.Namespace }}.
+{{- if eq .Values.rbac.scope "cluster" }}
+
+It has a ClusterRole that covers Secrets, Deployments and Services in every namespace. To limit it to some
+namespaces, set rbac.scope=namespace and list them in watchNamespaces.
+{{- end }}

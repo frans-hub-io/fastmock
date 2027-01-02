@@ -6,3 +6,4 @@ d55fbb8a58877d315e15db46ed82a2dd08ccceec:docs/guide/mail.md:curl-auth-user:795
 5a0fa2b9bdd32eb37b6a9c1a5439307e7a133abc:crates/fastmock-server/tests/mail_providers.rs:generic-api-key:521
 24ebea0ef9128f1af79b0492c7e65f4e111918d9:crates/fastmock-server/tests/data/jwt-rs256.txt:jwt:1
 24ebea0ef9128f1af79b0492c7e65f4e111918d9:crates/fastmock-server/tests/data/jwt-ps256.txt:jwt:1
+1771b48490d947774ba71ec5715f0477b20b7244:crates/fastmock-server/tests/limits.rs:generic-api-key:223

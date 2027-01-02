@@ -6,16 +6,18 @@ use axum::extract::ws::{CloseFrame, Message, WebSocket, WebSocketUpgrade};
 use axum::http::StatusCode;
 use axum::http::request::Parts;
 use axum::response::{IntoResponse, Response};
+use fastmock_core::budget::{Busy, Hold};
 use fastmock_core::matcher::CompiledString;
 use fastmock_core::template::context;
 use fastmock_core::ws_model::WebSocketDef;
 use fastmock_core::{CapturedRequest, EngineResponse};
 use serde_json::{Value, json};
-use tokio::sync::Semaphore;
 use tokio::time::Instant;
 use tracing::Instrument;
 use uuid::Uuid;
 
+use crate::conn::CONN;
+use crate::limits::{BODY_COPIES, ConnectionLimits, REQUEST_BYTES};
 use crate::state::AppState;
 
 pub const MAX_CONNECTIONS: usize = 1024;
@@ -24,8 +26,24 @@ pub const DEFAULT_SESSION: Duration = Duration::from_secs(3600);
 pub const DEFAULT_MAX_MESSAGES: u32 = 10_000;
 pub const MAX_INCOMING_MESSAGES: u32 = 10_000;
 
-static CONNECTIONS: LazyLock<Arc<Semaphore>> =
-    LazyLock::new(|| Arc::new(Semaphore::new(MAX_CONNECTIONS)));
+/// Sessions one client address may have.
+const MAX_CONNECTIONS_PER_IP: usize = MAX_CONNECTIONS / 2;
+/// Largest body of an upgrade request.
+const MAX_UPGRADE_BODY: usize = 64 * 1024;
+/// Longest wait for a client that does not read.
+const WRITE_TIMEOUT: Duration = Duration::from_secs(60);
+/// Messages up to this size are part of the share of the session.
+const SMALL_MESSAGE: usize = 4 * 1024;
+
+static CONNECTIONS: LazyLock<Arc<ConnectionLimits>> = LazyLock::new(|| {
+    ConnectionLimits::new(
+        "fastmock_ws_connections",
+        "",
+        MAX_CONNECTIONS,
+        MAX_CONNECTIONS_PER_IP,
+        vec![],
+    )
+});
 
 pub fn is_upgrade(headers: &axum::http::HeaderMap) -> bool {
     let has = |name: &str, token: &str| {
@@ -103,7 +121,15 @@ pub async fn upgrade(
             return rej.into_response();
         }
     };
-    let Ok(permit) = CONNECTIONS.clone().try_acquire_owned() else {
+    if cr.body.len() > MAX_UPGRADE_BODY {
+        metrics::counter!("fastmock_ws_rejected_total", "reason" => "body_too_large").increment(1);
+        return error(
+            StatusCode::PAYLOAD_TOO_LARGE,
+            "the body of a WebSocket upgrade request is too large",
+        );
+    }
+    let conn = CONN.try_with(Clone::clone).ok();
+    let Ok(permit) = CONNECTIONS.acquire_for(conn.as_ref().and_then(|c| c.address())) else {
         metrics::counter!("fastmock_ws_rejected_total", "reason" => "connections").increment(1);
         let mut resp = error(
             StatusCode::SERVICE_UNAVAILABLE,
@@ -112,6 +138,13 @@ pub async fn upgrade(
         resp.headers_mut()
             .insert("retry-after", axum::http::HeaderValue::from_static("1"));
         return resp;
+    };
+    // The session keeps the request in its template context.
+    let base = REQUEST_BYTES
+        + BODY_COPIES * (crate::dataplane::header_bytes(&parts.headers) + cr.body.len());
+    let Ok(hold) = crate::conn::client(&app.budget).hold(base).await else {
+        metrics::counter!("fastmock_ws_rejected_total", "reason" => "busy").increment(1);
+        return crate::dataplane::server_busy();
     };
     let delay = Duration::from_millis(r.delay_ms).min(app.cfg.max_delay);
     if !delay.is_zero() {
@@ -129,17 +162,20 @@ pub async fn upgrade(
         "fastmock.websocket",
         otel.name = "websocket session",
         otel.kind = "server",
-        url.path = %cr.path,
+        url.path = %app.redactor.path(&cr.path),
         fastmock.stub_id = %r.stub_id,
         fastmock.ws.sent = tracing::field::Empty,
         fastmock.ws.received = tracing::field::Empty,
     );
     let label = found.name.clone().unwrap_or_else(|| r.stub_id.to_string());
+    let label = app.engine.metric_label("stub", &label);
     let session = Session {
         templates,
         def: found.def,
         templated: found.templated,
         ctx,
+        conn,
+        hold,
     };
     let mut resp = ws
         .protocols(requested)
@@ -152,10 +188,8 @@ pub async fn upgrade(
         .on_upgrade(move |socket| {
             async move {
                 let _permit = permit;
-                metrics::gauge!("fastmock_ws_connections").increment(1.0);
-                metrics::counter!("fastmock_ws_sessions_total", "stub" => label).increment(1);
+                metrics::counter!("fastmock_ws_sessions_total", label).increment(1);
                 session.run(socket).await;
-                metrics::gauge!("fastmock_ws_connections").decrement(1.0);
             }
             .instrument(span)
         });
@@ -167,11 +201,16 @@ pub async fn upgrade(
     resp
 }
 
+const BUSY: &str = "server busy, try again later";
+
 struct Session {
     templates: Arc<fastmock_core::template::Templates>,
     def: WebSocketDef,
     templated: bool,
     ctx: Value,
+    conn: Option<Arc<crate::conn::Conn>>,
+    /// What the session itself holds.
+    hold: Hold,
 }
 
 enum Flow {
@@ -195,8 +234,36 @@ impl Session {
         }
     }
 
+    /// Counts a message while it is handled; small ones are part of the session.
+    async fn hold(&self, size: usize) -> Result<Option<Hold>, Busy> {
+        if size <= SMALL_MESSAGE {
+            return Ok(None);
+        }
+        let need = BODY_COPIES * size;
+        self.hold
+            .client()
+            .hold(need)
+            .await
+            .map(Some)
+            .inspect_err(|_| {
+                metrics::counter!("fastmock_requests_rejected_total", "reason" => "busy")
+                    .increment(1);
+            })
+    }
+
     async fn send(&self, socket: &mut WebSocket, msg: Message, sent: &mut u32) -> bool {
-        let ok = socket.send(msg).await.is_ok();
+        let size = match &msg {
+            Message::Text(t) => t.len(),
+            Message::Binary(b) => b.len(),
+            _ => 0,
+        };
+        let Ok(_hold) = self.hold(size).await else {
+            return false;
+        };
+        let ok = matches!(
+            tokio::time::timeout(WRITE_TIMEOUT, socket.send(msg)).await,
+            Ok(Ok(()))
+        );
         if ok {
             *sent += 1;
             metrics::counter!("fastmock_ws_messages_total", "direction" => "out", "result" => "sent")
@@ -206,6 +273,15 @@ impl Session {
     }
 
     async fn run(self, mut socket: WebSocket) {
+        let taken = |first: bool| {
+            if let Some(c) = &self.conn {
+                if first {
+                    c.session(MAX_FRAME_BYTES);
+                }
+                c.take();
+            }
+        };
+        taken(true);
         let rules: Vec<(Option<CompiledString>, &fastmock_core::ws_model::WsReply)> = self
             .def
             .on_message
@@ -258,7 +334,19 @@ impl Session {
                     next_at = Some(Instant::now() + Duration::from_millis(scripted[idx].delay_ms));
                 }
                 incoming = socket.recv() => {
+                    let size = match &incoming {
+                        Some(Ok(Message::Text(t))) => t.len(),
+                        Some(Ok(Message::Binary(b))) => b.len(),
+                        _ => 0,
+                    };
+                    let Ok(_hold) = self.hold(size).await else {
+                        break Flow::Close(1013, BUSY);
+                    };
+                    taken(false);
                     let (text, echo) = match incoming {
+                        Some(Err(_)) if self.conn.as_ref().is_some_and(|c| c.refused()) => {
+                            break Flow::Close(1013, BUSY);
+                        }
                         None | Some(Err(_)) | Some(Ok(Message::Close(_))) => break Flow::Gone,
                         Some(Ok(Message::Text(t))) => (t.as_str().to_string(), Message::Text(t)),
                         Some(Ok(Message::Binary(b))) => (String::from_utf8_lossy(&b).into_owned(), Message::Binary(b)),
@@ -280,12 +368,11 @@ impl Session {
         span.record("fastmock.ws.sent", sent);
         span.record("fastmock.ws.received", received);
         if let Flow::Close(code, reason) = flow {
-            let _ = socket
-                .send(Message::Close(Some(CloseFrame {
-                    code,
-                    reason: reason.into(),
-                })))
-                .await;
+            let close = Message::Close(Some(CloseFrame {
+                code,
+                reason: reason.into(),
+            }));
+            let _ = tokio::time::timeout(WRITE_TIMEOUT, socket.send(close)).await;
         }
         tracing::debug!(sent, received, "WebSocket session ended");
     }

@@ -36,8 +36,13 @@ pub fn redact_imported(r: &crate::redact::Redactor, stubs: &mut [Stub]) -> usize
     let mut changed = 0;
     for s in stubs {
         let mut touched = false;
-        for (k, m) in s.request.query.iter_mut() {
-            if r.sensitive_key(k) && m.equal_to.is_some() {
+        let req = &mut s.request;
+        let parameters = req.query.iter_mut().chain(req.form_parameters.iter_mut());
+        for (k, m) in parameters {
+            if m.equal_to
+                .as_deref()
+                .is_some_and(|v| r.sensitive_key(k) || r.holds_secret(v))
+            {
                 *m = StringMatcher {
                     matches: Some(".*".into()),
                     ..Default::default()
@@ -45,15 +50,18 @@ pub fn redact_imported(r: &crate::redact::Redactor, stubs: &mut [Stub]) -> usize
                 touched = true;
             }
         }
-        s.request.body.retain_mut(|b| {
-            if let Some(v) = &mut b.equal_to_json
-                && r.strip_sensitive(v)
-            {
-                b.ignore_extra_elements = true;
-                touched = true;
+        req.body.retain_mut(|b| {
+            if let Some(v) = &b.equal_to_json {
+                let m = r.recorded_json(v.clone());
+                if m.equal_to_json != b.equal_to_json {
+                    b.ignore_extra_elements |= m.ignore_extra_elements;
+                    b.enable_placeholders = m.enable_placeholders.or(b.enable_placeholders);
+                    b.equal_to_json = m.equal_to_json;
+                    touched = true;
+                }
             }
             if let Some(t) = &b.equal_to
-                && (r.mask_text(t) != *t || r.query(t) != *t)
+                && (r.holds_secret(t) || r.query(t) != *t)
             {
                 touched = true;
                 return false;
@@ -63,6 +71,11 @@ pub fn redact_imported(r: &crate::redact::Redactor, stubs: &mut [Stub]) -> usize
         let before = s.response.headers.len();
         s.response.headers.retain(|k, _| !r.sensitive_header(k));
         touched |= before != s.response.headers.len();
+        for (k, v) in s.response.headers.iter_mut() {
+            let shown = r.header_value(k, v);
+            touched |= shown != *v;
+            *v = shown;
+        }
         if touched {
             changed += 1;
         }
